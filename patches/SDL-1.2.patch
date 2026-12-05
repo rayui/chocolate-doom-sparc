@@ -1,0 +1,170 @@
+diff --git a/src/audio/SDL_audio.c b/src/audio/SDL_audio.c
+index 3bc41a7..d3a3956 100644
+--- a/src/audio/SDL_audio.c
++++ b/src/audio/SDL_audio.c
+@@ -24,6 +24,7 @@
+ /* Allow access to a raw mixing buffer */
+ 
+ #include "SDL.h"
++#include <sched.h>
+ #include "SDL_audio_c.h"
+ #include "SDL_audiomem.h"
+ #include "SDL_sysaudio.h"
+@@ -121,6 +122,92 @@ int SDL_AudioInit(const char *driver_name);
+ void SDL_AudioQuit(void);
+ 
+ /* The general mixing thread function */
++/*
++ * SS20 Doom port: a way for the main thread to keep the audio thread
++ * from starting a mixing pass during a short time-critical section,
++ * without starving it.  SDL_SS20_AudioHold() waits for any pass in
++ * progress to finish and then holds the next one off;
++ * SDL_SS20_AudioRelease() lets it go and, if a pass was held off,
++ * waits for that pass to complete before returning, so the audio
++ * thread is guaranteed its turn.
++ */
++static SDL_mutex *gate_lock = NULL;
++static SDL_sem *gate_wake = NULL;
++static SDL_sem *gate_done = NULL;
++static volatile int gate_held = 0;
++static volatile int gate_waiting = 0;
++static volatile int gate_busy = 0;
++
++static void gate_enter(void)
++{
++	if ( gate_lock == NULL ) {
++		return;
++	}
++	SDL_mutexP(gate_lock);
++	if ( gate_held ) {
++		gate_waiting = 1;
++		SDL_mutexV(gate_lock);
++		SDL_SemWait(gate_wake);
++		SDL_mutexP(gate_lock);
++	}
++	gate_busy = 1;
++	SDL_mutexV(gate_lock);
++}
++
++static void gate_leave(void)
++{
++	int waiting;
++
++	if ( gate_lock == NULL ) {
++		return;
++	}
++	SDL_mutexP(gate_lock);
++	gate_busy = 0;
++	waiting = gate_waiting;
++	gate_waiting = 0;
++	SDL_mutexV(gate_lock);
++	if ( waiting ) {
++		SDL_SemPost(gate_done);
++	}
++}
++
++void SDL_SS20_AudioHold(void)
++{
++	SDL_AudioDevice *audio = current_audio;
++
++	if ( gate_lock == NULL || !audio || !audio->enabled ||
++	     audio->paused || !audio->thread ) {
++		return;
++	}
++	for ( ; ; ) {
++		SDL_mutexP(gate_lock);
++		if ( !gate_busy ) {
++			gate_held = 1;
++			SDL_mutexV(gate_lock);
++			return;
++		}
++		SDL_mutexV(gate_lock);
++		sched_yield();
++	}
++}
++
++void SDL_SS20_AudioRelease(void)
++{
++	int waiting;
++
++	if ( gate_lock == NULL || !gate_held ) {
++		return;
++	}
++	SDL_mutexP(gate_lock);
++	gate_held = 0;
++	waiting = gate_waiting;
++	SDL_mutexV(gate_lock);
++	if ( waiting ) {
++		SDL_SemPost(gate_wake);
++		SDL_SemWait(gate_done);
++	}
++}
++
+ int SDLCALL SDL_RunAudio(void *audiop)
+ {
+ 	SDL_AudioDevice *audio = (SDL_AudioDevice *)audiop;
+@@ -152,6 +239,12 @@ int SDLCALL SDL_RunAudio(void *audiop)
+ 		stream_len = audio->spec.size;
+ 	}
+ 
++	if ( gate_lock == NULL ) {
++		gate_wake = SDL_CreateSemaphore(0);
++		gate_done = SDL_CreateSemaphore(0);
++		gate_lock = SDL_CreateMutex();
++	}
++
+ 	/* Loop, filling the audio buffers */
+ 	while ( audio->enabled ) {
+ 
+@@ -169,6 +262,8 @@ int SDLCALL SDL_RunAudio(void *audiop)
+ 			}
+ 		}
+ 
++		gate_enter();
++
+ 		SDL_memset(stream, silence, stream_len);
+ 
+ 		if ( ! audio->paused ) {
+@@ -193,6 +288,8 @@ int SDLCALL SDL_RunAudio(void *audiop)
+ 			audio->PlayAudio(audio);
+ 		}
+ 
++		gate_leave();
++
+ 		/* Wait for an audio buffer to become available */
+ 		if ( stream == audio->fake_stream ) {
+ 			SDL_Delay((audio->spec.samples*1000)/audio->spec.freq);
+diff --git a/src/audio/sun/SDL_sunaudio.c b/src/audio/sun/SDL_sunaudio.c
+index 25f02de..e790bc0 100644
+--- a/src/audio/sun/SDL_sunaudio.c
++++ b/src/audio/sun/SDL_sunaudio.c
+@@ -143,12 +143,27 @@ void DSP_WaitAudio(_THIS)
+ 	audio_info_t info;
+ 	Sint32 left;
+ 
++	/* SS20 Doom port: keep more than one fragment queued in the
++	   device (default 2, SDL_SUNAUDIO_QUEUE overrides) so that the
++	   audio thread being held up for a few ms doesn't underrun. */
++	static int queue = 0;
++	Sint32 keep;
++
++	if ( queue == 0 ) {
++		const char *env = SDL_getenv("SDL_SUNAUDIO_QUEUE");
++		queue = env ? SDL_atoi(env) : 2;
++		if ( queue < 1 ) {
++			queue = 1;
++		}
++	}
++	keep = fragsize * queue;
++
+ 	ioctl(audio_fd, AUDIO_GETBUFINFO, &info);
+ 	left = (written - info.play.samples);
+-	if ( left > fragsize ) {
++	if ( left > keep ) {
+ 		Sint32 sleepy;
+ 
+-		sleepy = ((left - fragsize)/frequency);
++		sleepy = ((left - keep)/frequency);
+ 		sleepy -= SLEEP_FUDGE;
+ 		if ( sleepy > 0 ) {
+ 			SDL_Delay(sleepy);

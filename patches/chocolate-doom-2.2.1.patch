@@ -1,0 +1,866 @@
+--- a/opl/opl_sdl.c
++++ b/opl/opl_sdl.c
+@@ -18,6 +18,7 @@
+ #include "config.h"
+ 
+ #include <stdio.h>
++#include <stdlib.h>
+ #include <string.h>
+ #include <errno.h>
+ #include <assert.h>
+@@ -31,6 +32,7 @@
+ #include "opl_internal.h"
+ 
+ #include "opl_queue.h"
++#include "../src/i_prof.h"
+ 
+ #define MAX_SOUND_SLICE_TIME 100 /* ms */
+ 
+@@ -90,6 +92,7 @@
+ 
+ static int sdl_was_initialized = 0;
+ static int mixing_freq, mixing_channels;
++static int opl_gain = 4;
+ static Uint16 mixing_format;
+ 
+ static int SDLIsInitialized(void)
+@@ -185,8 +188,12 @@
+ 
+         for (i=0; i<nsamples; ++i)
+         {
+-            buffer[i * 2] = (int16_t) mix_buffer[i];
+-            buffer[i * 2 + 1] = (int16_t) mix_buffer[i];
++            // SS20 port: DBOPL output is very quiet next to the sound
++            // effects, so boost it (OPL_GAIN, default 4x) and clamp.
++            int32_t v = mix_buffer[i] * opl_gain;
++            if (v > 32767) v = 32767; else if (v < -32768) v = -32768;
++            buffer[i * 2] = (int16_t) v;
++            buffer[i * 2 + 1] = (int16_t) v;
+         }
+     }
+ }
+@@ -200,6 +207,7 @@
+     int16_t *buffer;
+     unsigned int buffer_len;
+     unsigned int filled = 0;
++    long long prof_start = I_ProfMusicBegin();
+ 
+     // Buffer length in samples (quadrupled, because of 16-bit and stereo)
+ 
+@@ -248,6 +256,8 @@
+ 
+         AdvanceTime(nsamples);
+     }
++
++    I_ProfMusicEnd(prof_start);
+ }
+ 
+ static void OPL_SDL_Shutdown(void)
+@@ -380,6 +390,12 @@
+     callback_queue_mutex = SDL_CreateMutex();
+ 
+     // TODO: This should be music callback? or-?
++    if (getenv("OPL_GAIN") != NULL)
++    {
++        opl_gain = atoi(getenv("OPL_GAIN"));
++        if (opl_gain < 1) opl_gain = 1;
++    }
++
+     Mix_HookMusic(OPL_Mix_Callback, NULL);
+ 
+     return 1;
+--- a/src/doom/d_main.c
++++ b/src/doom/d_main.c
+@@ -74,6 +74,7 @@
+ 
+ 
+ #include "d_main.h"
++#include "i_prof.h"
+ 
+ //
+ // D-DoomLoop()
+@@ -303,7 +304,9 @@
+     // normal update
+     if (!wipe)
+     {
++	I_ProfLap(PROF_DRAW2D);
+ 	I_FinishUpdate ();              // page flip or blit buffer
++	I_ProfLap(PROF_BLIT);
+ 	return;
+     }
+     
+@@ -328,6 +331,7 @@
+ 	M_Drawer ();                            // menu is drawn even on top of wipes
+ 	I_FinishUpdate ();                      // page flip or blit buffer
+     } while (!done);
++    I_ProfLap(PROF_WIPE);
+ }
+ 
+ //
+@@ -445,10 +449,14 @@
+     {
+ 	// frame syncronous IO operations
+ 	I_StartFrame ();
++	I_ProfLap(PROF_OTHER);
+ 
+         TryRunTics (); // will run at least one tic
++	I_ProfLap(PROF_TICS);
+ 
+ 	S_UpdateSounds (players[consoleplayer].mo);// move positional sounds
++	I_ProfLap(PROF_SNDUPD);
++	I_ProfFrame();
+ 
+ 	// Update display, next frame, with current state.
+         if (screenvisible)
+--- a/src/doom/r_main.c
++++ b/src/doom/r_main.c
+@@ -34,6 +34,7 @@
+ 
+ #include "r_local.h"
+ #include "r_sky.h"
++#include "i_prof.h"
+ 
+ 
+ 
+@@ -862,6 +863,7 @@
+ //
+ void R_RenderPlayerView (player_t* player)
+ {	
++    I_ProfLap(PROF_DRAW2D);
+     R_SetupFrame (player);
+ 
+     // Clear buffers.
+@@ -872,19 +874,23 @@
+     
+     // check for new console commands.
+     NetUpdate ();
++    I_ProfLap(PROF_R_SETUP);
+ 
+     // The head node is the last node output.
+     R_RenderBSPNode (numnodes-1);
+     
+     // Check for new console commands.
+     NetUpdate ();
++    I_ProfLap(PROF_R_BSP);
+     
+     R_DrawPlanes ();
+     
+     // Check for new console commands.
+     NetUpdate ();
++    I_ProfLap(PROF_R_PLANES);
+     
+     R_DrawMasked ();
++    I_ProfLap(PROF_R_MASKED);
+ 
+     // Check for new console commands.
+     NetUpdate ();				
+--- a/src/i_endoom.c
++++ b/src/i_endoom.c
+@@ -16,6 +16,7 @@
+ //
+ 
+ #include <stdio.h>
++#include <stdlib.h>
+ #include <string.h>
+ 
+ #include "config.h"
+@@ -33,6 +34,18 @@
+ 
+ void I_Endoom(byte *endoom_data)
+ {
++    // SS20 port: there is nowhere to show the text screen when running
++    // on the bare console (SDL's dummy video driver is in use).
++
++    {
++        char *drv = getenv("SDL_VIDEODRIVER");
++
++        if (drv != NULL && !strcmp(drv, "dummy"))
++        {
++            return;
++        }
++    }
++
+     unsigned char *screendata;
+     int y;
+     int indent;
+--- a/src/i_scale.c
++++ b/src/i_scale.c
+@@ -22,7 +22,9 @@
+ #include <stdlib.h>
+ #include <string.h>
+ 
++#include <stdint.h>
+ #include "doomtype.h"
++#include "i_swap.h"
+ 
+ #include "i_video.h"
+ #include "m_argv.h"
+@@ -40,6 +42,11 @@
+ 
+ static int dest_pitch;
+ 
++// SS20 port: interlacing for the 2x scaler.  -1 = write both rows of
++// each doubled line, 0 = only the upper row, 1 = only the lower row.
++
++int i_scale_field = -1;
++
+ // Lookup tables used for aspect ratio correction stretching code.
+ // stretch_tables[0] : 20% / 80%
+ // stretch_tables[1] : 40% / 60%
+@@ -68,6 +75,64 @@
+ // 1x scale doesn't really do any scaling: it just copies the buffer
+ // a line at a time for when pitch != SCREENWIDTH (!native_surface)
+ 
++// SS20 port: copy one row of pixels using 64-bit stores.
++//
++// The cgfourteen's video memory costs about the same per store whatever
++// the width of the store, so when the destination is the framebuffer
++// it pays to write eight bytes at a time.  The destination can have
++// any alignment (it depends on where the window is), so the row is
++// first staged in a buffer with the same alignment as the destination.
++// Set DOOM_FBCOPY=memcpy to go back to plain memcpy().
++
++#define COPYROW_MAX 1280
++
++static void CopyRow(byte *dest, const byte *src, int n)
++{
++    static uint64_t stage[COPYROW_MAX / 8 + 2];
++    static int use_memcpy = -1;
++    byte *s;
++    uint64_t *d64, *s64;
++    int k, head, words, i;
++
++    if (use_memcpy < 0)
++    {
++        char *env = getenv("DOOM_FBCOPY");
++
++        use_memcpy = env != NULL && !strcmp(env, "memcpy");
++    }
++
++    if (use_memcpy || n > COPYROW_MAX || n < 16)
++    {
++        memcpy(dest, src, n);
++        return;
++    }
++
++    k = (int) ((uintptr_t) dest & 7);
++    s = (byte *) stage + k;
++    memcpy(s, src, n);
++
++    head = (8 - k) & 7;
++
++    for (i = 0; i < head; ++i)
++    {
++        dest[i] = s[i];
++    }
++
++    d64 = (uint64_t *) (dest + head);
++    s64 = (uint64_t *) (s + head);
++    words = (n - head) / 8;
++
++    for (i = 0; i < words; ++i)
++    {
++        d64[i] = s64[i];
++    }
++
++    for (i = head + words * 8; i < n; ++i)
++    {
++        dest[i] = s[i];
++    }
++}
++
+ static boolean I_Scale1x(int x1, int y1, int x2, int y2)
+ {
+     byte *bufp, *screenp;
+@@ -81,7 +146,7 @@
+ 
+     for (y=y1; y<y2; ++y)
+     {
+-        memcpy(screenp, bufp, w);
++        CopyRow(screenp, bufp, w);
+         screenp += dest_pitch;
+         bufp += SCREENWIDTH;
+     }
+@@ -109,6 +174,47 @@
+     screenp = (byte *) dest_buffer + (y1 * dest_pitch + x1) * 2;
+     screenp2 = screenp + dest_pitch;
+ 
++    // SS20 port: fast path.  Expand two source pixels into one 32-bit
++    // word in an aligned row buffer, then copy that row to both
++    // destination rows.  This is several times quicker than writing
++    // eight separate bytes, and works whatever the alignment of the
++    // destination (which can be the framebuffer itself).
++
++    if (((x2 - x1) & 1) == 0 && (x2 - x1) <= SCREENWIDTH)
++    {
++        static uint32_t rowbuf[SCREENWIDTH / 2];
++        int pairs = (x2 - x1) / 2;
++        int rowbytes = (x2 - x1) * 2;
++
++        for (y=y1; y<y2; ++y)
++        {
++            byte *bp = bufp;
++            int n;
++
++            for (n=0; n<pairs; ++n)
++            {
++                uint32_t a = bp[0], b = bp[1];
++#if SDL_BYTEORDER == SDL_BIG_ENDIAN
++                rowbuf[n] = (a << 24) | (a << 16) | (b << 8) | b;
++#else
++                rowbuf[n] = (b << 24) | (b << 16) | (a << 8) | a;
++#endif
++                bp += 2;
++            }
++
++            if (i_scale_field != 1)
++                CopyRow(screenp, (byte *) rowbuf, rowbytes);
++            if (i_scale_field != 0)
++                CopyRow(screenp2, (byte *) rowbuf, rowbytes);
++
++            screenp += multi_pitch;
++            screenp2 += multi_pitch;
++            bufp += SCREENWIDTH;
++        }
++
++        return true;
++    }
++
+     for (y=y1; y<y2; ++y)
+     {
+         byte *sp, *sp2, *bp;
+--- a/src/i_sdlsound.c
++++ b/src/i_sdlsound.c
+@@ -40,6 +40,28 @@
+ #include "z_zone.h"
+ 
+ #include "doomtype.h"
++#include "i_prof.h"
++
++// DOOM_PROF: note the audio thread's CPU time after every mixing pass,
++// so that its total shows up in the report even with music off.
++
++static void ProfMark(void)
++{
++#if defined(__sun)
++    if (prof_state > 0)
++    {
++        long long c = gethrvtime();
++
++        if (prof_audio_cpu0 == 0)
++        {
++            prof_audio_cpu0 = c;
++        }
++
++        prof_audio_cpu1 = c;
++        ++prof_music_calls;
++    }
++#endif
++}
+ 
+ #define LOW_PASS_FILTER
+ //#define DEBUG_DUMP_WAVS
+@@ -57,6 +79,112 @@
+ 
+ static boolean setpanning_workaround = false;
+ 
++// SS20 port: lean sound effect mixer.
++//
++// SDL_mixer's channel mixing copies every playing sound to a scratch
++// buffer, runs a panning effect over it and then mixes it with volume
++// scaling: three passes per sound, which cost about 6% of a 75MHz
++// SuperSPARC.  Our sounds are already expanded to 16-bit stereo at the
++// output rate, so instead they are mixed here in one pass, from a
++// post-mix hook that runs in the audio thread after the music has been
++// rendered.  Set DOOM_OLDMIXER to go back to SDL_mixer's channels.
++
++#define LEAN_MAX_FRAMES 4096
++
++typedef struct
++{
++    const Sint16 *data;     // interleaved stereo; NULL if not playing
++    int frames;             // length in sample frames
++    int pos;                // next frame to play
++    int vl, vr;             // 0..256
++} lean_channel_t;
++
++static boolean lean_mixer = false;
++static lean_channel_t lean_channels[NUM_CHANNELS];
++static int lean_buf[LEAN_MAX_FRAMES * 2];
++
++static void LeanPostMix(void *udata, Uint8 *stream, int len)
++{
++    Sint16 *out = (Sint16 *) stream;
++    int frames = len / 4;
++    boolean any = false;
++    int c, i;
++
++    if (frames > LEAN_MAX_FRAMES)
++    {
++        frames = LEAN_MAX_FRAMES;
++    }
++
++    for (c = 0; c < NUM_CHANNELS; ++c)
++    {
++        lean_channel_t *ch = &lean_channels[c];
++        const Sint16 *src;
++        int *mb = lean_buf;
++        int n, vl, vr;
++
++        if (ch->data == NULL)
++        {
++            continue;
++        }
++
++        if (!any)
++        {
++            memset(lean_buf, 0, frames * 2 * sizeof(int));
++            any = true;
++        }
++
++        n = ch->frames - ch->pos;
++
++        if (n > frames)
++        {
++            n = frames;
++        }
++
++        src = ch->data + ch->pos * 2;
++        vl = ch->vl;
++        vr = ch->vr;
++
++        // Both halves of each source frame hold the same sample.
++
++        for (i = 0; i < n; ++i)
++        {
++            int s = src[i * 2];
++
++            mb[0] += s * vl;
++            mb[1] += s * vr;
++            mb += 2;
++        }
++
++        ch->pos += n;
++
++        if (ch->pos >= ch->frames)
++        {
++            ch->data = NULL;
++        }
++    }
++
++    if (any)
++    {
++        for (i = 0; i < frames * 2; ++i)
++        {
++            int v = out[i] + (lean_buf[i] >> 8);
++
++            if (v > 32767)
++            {
++                v = 32767;
++            }
++            else if (v < -32768)
++            {
++                v = -32768;
++            }
++
++            out[i] = (Sint16) v;
++        }
++    }
++
++    ProfMark();
++}
++
+ static boolean sound_initialized = false;
+ 
+ static sfxinfo_t *channels_playing[NUM_CHANNELS];
+@@ -836,6 +964,13 @@
+     // the channel before calling it.  This is undesirable as it may lead
+     // to the channel volumes resetting briefly.
+ 
++    if (lean_mixer)
++    {
++        lean_channels[handle].vl = left + (left >> 7);
++        lean_channels[handle].vr = right + (right >> 7);
++        return;
++    }
++
+     if (setpanning_workaround)
+     {
+         Mix_UnregisterAllEffects(handle);
+@@ -869,6 +1004,13 @@
+     // Release a sound effect if there is already one playing
+     // on this channel
+ 
++    if (lean_mixer)
++    {
++        SDL_LockAudio();
++        lean_channels[channel].data = NULL;
++        SDL_UnlockAudio();
++    }
++
+     ReleaseSoundOnChannel(channel);
+ 
+     // Get the sound data
+@@ -882,6 +1024,21 @@
+ 
+     // play sound
+ 
++    if (lean_mixer)
++    {
++        I_SDL_UpdateSoundParams(channel, vol, sep);
++
++        SDL_LockAudio();
++        lean_channels[channel].frames = snd->chunk.alen / 4;
++        lean_channels[channel].pos = 0;
++        lean_channels[channel].data = (const Sint16 *) snd->chunk.abuf;
++        SDL_UnlockAudio();
++
++        channels_playing[channel] = sfxinfo;
++
++        return channel;
++    }
++
+     Mix_PlayChannelTimed(channel, &snd->chunk, 0, -1);
+ 
+     channels_playing[channel] = sfxinfo;
+@@ -900,7 +1057,16 @@
+         return;
+     }
+ 
+-    Mix_HaltChannel(handle);
++    if (lean_mixer)
++    {
++        SDL_LockAudio();
++        lean_channels[handle].data = NULL;
++        SDL_UnlockAudio();
++    }
++    else
++    {
++        Mix_HaltChannel(handle);
++    }
+ 
+     // Sound data is no longer needed; release the
+     // sound data being used for this channel
+@@ -916,6 +1082,11 @@
+         return false;
+     }
+ 
++    if (lean_mixer)
++    {
++        return lean_channels[handle].data != NULL;
++    }
++
+     return Mix_Playing(handle);
+ }
+ 
+@@ -1010,6 +1181,18 @@
+ 
+     Mix_QuerySpec(&mixer_freq, &mixer_format, &mixer_channels);
+ 
++    lean_mixer = mixer_format == AUDIO_S16SYS && mixer_channels == 2
++              && getenv("DOOM_OLDMIXER") == NULL;
++
++    if (getenv("DOOM_PROF") != NULL)
++    {
++        fprintf(stderr, "I_SDL_InitSound: mixer %d Hz, format 0x%x, "
++                        "%d channels, %s mixer\n", mixer_freq, mixer_format,
++                        mixer_channels, lean_mixer ? "lean" : "SDL_mixer");
++    }
++
++    Mix_SetPostMix(LeanPostMix, NULL);
++
+ #ifdef HAVE_LIBSAMPLERATE
+     if (use_libsamplerate != 0)
+     {
+--- a/src/i_swap.h
++++ b/src/i_swap.h
+@@ -35,9 +35,9 @@
+ 
+ // Defines for checking the endianness of the system.
+ 
+-#if SDL_BYTEORDER == SYS_LIL_ENDIAN
++#if SDL_BYTEORDER == SDL_LIL_ENDIAN
+ #define SYS_LITTLE_ENDIAN
+-#elif SDL_BYTEORDER == SYS_BIG_ENDIAN
++#elif SDL_BYTEORDER == SDL_BIG_ENDIAN
+ #define SYS_BIG_ENDIAN
+ #endif
+ 
+--- a/src/i_video.c
++++ b/src/i_video.c
+@@ -178,6 +178,15 @@
+ 
+ static boolean native_surface;
+ 
++// SS20 port: direct cgfourteen framebuffer output.
++
++#include "i_prof.h"
++#include "i_cg14.h"
++
++// SS20 port: running on the bare console, without X.
++
++#include "i_suncons.h"
++
+ // Screen width and height, from configuration file.
+ 
+ int screen_width = SCREENWIDTH;
+@@ -400,6 +409,17 @@
+     int y;
+     char buf[20];
+ 
++#ifdef I_CG14_SUPPORTED
++
++    // SS20 port: the disk icon is drawn into the frame while it is half
++    // rendered and pushed to the screen through SDL, behind the back of
++    // the direct framebuffer path.  That showed up as a rectangle
++    // flashing in the bottom right corner, so leave the icon out.
++
++    return;
++
++#endif
++
+     SDL_VideoDriverName(buf, 15);
+ 
+     if (!strcmp(buf, "Quartz"))
+@@ -546,6 +566,13 @@
+     {
+         SetShowCursor(true);
+ 
++#ifdef I_CG14_SUPPORTED
++        I_CG14_Detach();
++#endif
++#ifdef I_SUNCONS_SUPPORTED
++        I_SunCons_Shutdown();
++#endif
++
+         SDL_QuitSubSystem(SDL_INIT_VIDEO);
+ 
+         initialized = false;
+@@ -703,6 +730,14 @@
+     SDL_Event sdlevent;
+     event_t event;
+ 
++#ifdef I_SUNCONS_SUPPORTED
++    if (sc.active)
++    {
++        I_SunCons_PollInput(usemouse && !nomouse, novert);
++        return;
++    }
++#endif
++
+     // possibly not needed
+     
+     SDL_PumpEvents();
+@@ -877,6 +912,14 @@
+ 
+     I_GetEvent();
+ 
++#ifdef I_SUNCONS_SUPPORTED
++    if (sc.active)
++    {
++        I_UpdateJoystick();
++        return;
++    }
++#endif
++
+     if (usemouse && !nomouse)
+     {
+         I_ReadMouse();
+@@ -1060,6 +1103,20 @@
+     if (noblit)
+         return;
+ 
++#ifdef I_SUNCONS_SUPPORTED
++    if (sc.active)
++    {
++        if (palette_to_set)
++        {
++            I_SunCons_SetPalette(palette);
++            palette_to_set = false;
++        }
++
++        I_SunCons_Blit(I_VideoBuffer);
++        return;
++    }
++#endif
++
+     if (need_resize && SDL_GetTicks() > last_resize_time + 500)
+     {
+         ApplyWindowResize(resize_w, resize_h);
+@@ -1091,6 +1148,116 @@
+ 	    I_VideoBuffer[ (SCREENHEIGHT-1)*SCREENWIDTH + i] = 0x0;
+     }
+ 
++#ifdef I_CG14_SUPPORTED
++
++    // SS20 port: if we have a real 8-bit window that is fully visible,
++    // scale straight into the framebuffer and skip the X server.
++
++    if (screenbuffer == screen && !native_surface)
++    {
++        byte *fb_dest;
++        int fb_pitch;
++
++        fb_dest = I_CG14_Begin(screen->w, screen->h, &fb_pitch,
++                               (const byte *) screen->pixels, screen->pitch);
++
++        if (fb_dest == NULL)
++        {
++            // Not drawing directly this frame: take the grain away.
++            CG14_NoiseRectOff();
++        }
++
++        if (fb_dest != NULL)
++        {
++            int x_offset = (screen->w - screen_mode->width) / 2;
++            int y_offset = (screen->h - screen_mode->height) / 2;
++            boolean direct_ok = true;
++
++            I_InitScale(I_VideoBuffer,
++                        fb_dest + y_offset * fb_pitch + x_offset,
++                        fb_pitch);
++
++            // DOOM_INTERLACE: alternate frames write alternate rows.
++
++            {
++                extern int i_scale_field;
++                static int interlace = -1;
++                static unsigned int field;
++
++                if (interlace < 0)
++                {
++                    interlace = getenv("DOOM_INTERLACE") != NULL
++                             || M_CheckParm("-interlace") > 0;
++                }
++
++                if (interlace)
++                {
++                    i_scale_field = field++ & 1;
++                }
++
++                {
++                    static hrtime_t copy_ns;
++                    hrtime_t t0;
++
++                    // Assumes the normal 1280x1024x76 mode: 1066 lines
++                    // in all, and (by analogy with the calibrated
++                    // console mode) the retrace interrupt at the start
++                    // of the sync pulse: 8 lines of sync + 32 of back
++                    // porch before screen line 0.
++
++                    boolean lock;
++
++                    lock = I_CG14_VsyncWait(cg14.y + y_offset,
++                                            screen_mode->height,
++                                            39, cg14.fb_h + 42, copy_ns);
++                    t0 = gethrtime();
++
++                if (screen_mode->height % SCREENHEIGHT != 0
++                 || screen_mode->width * SCREENHEIGHT
++                    != screen_mode->height * SCREENWIDTH
++                 || !I_CG14_SXBlit(I_VideoBuffer,
++                                   cg14.x + x_offset, cg14.y + y_offset,
++                                   screen_mode->height / SCREENHEIGHT,
++                                   i_scale_field))
++                {
++                    if (cg14.clipped)
++                    {
++                        // Only the SX path knows how to clip.
++                        direct_ok = false;
++                    }
++                    else
++                    {
++                        screen_mode->DrawScreen(0, 0, SCREENWIDTH,
++                                                SCREENHEIGHT);
++                    }
++                }
++
++                    copy_ns = gethrtime() - t0;
++
++                    if (lock)
++                    {
++                        SDL_SS20_AudioRelease();
++                    }
++                }
++
++                i_scale_field = -1;
++            }
++
++            if (direct_ok)
++            {
++                if (palette_to_set)
++                {
++                    SDL_SetColors(screenbuffer, palette, 0, 256);
++                    palette_to_set = false;
++                }
++
++                return;
++            }
++        }
++    }
++
++#endif
++
+     // draw to screen
+ 
+     BlitArea(0, 0, SCREENWIDTH, SCREENHEIGHT);
+@@ -1896,6 +2063,10 @@
+ #endif
+     }
+ 
++#ifdef I_CG14_SUPPORTED
++    I_CG14_Detach();
++#endif
++
+     screen = SDL_SetVideoMode(w, h, screen_bpp, flags);
+ 
+     if (screen == NULL)
+@@ -2000,6 +2171,15 @@
+         putenv(winenv);
+     }
+ 
++#ifdef I_SUNCONS_SUPPORTED
++    if (I_SunCons_Wanted() && I_SunCons_Init())
++    {
++        // SDL still wants a video driver; give it one that does nothing.
++
++        putenv("SDL_VIDEODRIVER=dummy");
++    }
++#endif
++
+     SetSDLVideoDriver();
+     SetWindowPositionVars();
+ 
+--- a/src/m_fixed.c
++++ b/src/m_fixed.c
+@@ -30,13 +30,7 @@
+ 
+ // Fixme. __USE_C_FIXED__ or something.
+ 
+-fixed_t
+-FixedMul
+-( fixed_t	a,
+-  fixed_t	b )
+-{
+-    return ((int64_t) a * (int64_t) b) >> FRACBITS;
+-}
++// FixedMul is now a static inline in m_fixed.h
+ 
+ 
+ 
+--- a/src/m_fixed.h
++++ b/src/m_fixed.h
+@@ -31,7 +31,12 @@
+ 
+ typedef int fixed_t;
+ 
+-fixed_t FixedMul	(fixed_t a, fixed_t b);
++// SS20 port: inlined, this is called millions of times per second.
++#include <stdint.h>
++static inline fixed_t FixedMul(fixed_t a, fixed_t b)
++{
++    return ((int64_t) a * (int64_t) b) >> FRACBITS;
++}
+ fixed_t FixedDiv	(fixed_t a, fixed_t b);
+ 
+ 

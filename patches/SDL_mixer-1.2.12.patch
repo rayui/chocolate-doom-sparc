@@ -1,0 +1,30 @@
+--- a/effect_position.c
++++ b/effect_position.c
+@@ -1018,6 +1018,27 @@
+     Sint16 *ptr = (Sint16 *) stream;
+     int i;
+ 
++#if SDL_BYTEORDER == SDL_BIG_ENDIAN
++    /* SS20 Doom port: integer version.  The float one below converts
++       every sample to floating point and back, and re-reads the
++       (volatile) gains each time round; on a 75MHz SuperSPARC that
++       cost about a tenth of the whole machine. */
++    {
++        int gl = (args->left_u8 * args->distance_u8 + 127) / 255;
++        int gr = (args->right_u8 * args->distance_u8 + 127) / 255;
++
++        gl *= 257;      /* x * gl >> 16  ==  x * (gain / 255) */
++        gr *= 257;
++
++        for (i = 0; i < len; i += sizeof (Sint16) * 2) {
++            ptr[0] = (Sint16) ((ptr[0] * gl) >> 16);
++            ptr[1] = (Sint16) ((ptr[1] * gr) >> 16);
++            ptr += 2;
++        }
++        return;
++    }
++#endif
++
+     for (i = 0; i < len; i += sizeof (Sint16) * 2) {
+         Sint16 swapl = (Sint16) ((((float) (Sint16) SDL_SwapBE16(*(ptr+0))) *
+                                     args->left_f) * args->distance_f);

@@ -1025,7 +1025,7 @@ static void SC_VsyncCal(void)
     else if (save)
     {
         sparccfg.vsync_offset = off;
-        M_SaveDefaults();
+        SPARC_SaveSettings();
         printf("I_SunCons: sparc_vsync_offset %d saved.\n", off);
     }
     else

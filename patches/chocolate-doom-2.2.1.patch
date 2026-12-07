@@ -1,32 +1,3 @@
---- a/src/i_endoom.c
-+++ b/src/i_endoom.c
-@@ -16,6 +16,7 @@
- //
- 
- #include <stdio.h>
-+#include <stdlib.h>
- #include <string.h>
- 
- #include "config.h"
-@@ -33,6 +34,18 @@
- 
- void I_Endoom(byte *endoom_data)
- {
-+    // SPARC port: there is nowhere to show the text screen when running
-+    // on the bare console (SDL's dummy video driver is in use).
-+
-+    {
-+        char *drv = getenv("SDL_VIDEODRIVER");
-+
-+        if (drv != NULL && !strcmp(drv, "dummy"))
-+        {
-+            return;
-+        }
-+    }
-+
-     unsigned char *screendata;
-     int y;
-     int indent;
 --- a/src/i_sdlsound.c
 +++ b/src/i_sdlsound.c
 @@ -57,6 +57,8 @@
@@ -38,37 +9,16 @@
  static boolean sound_initialized = false;
  
  static sfxinfo_t *channels_playing[NUM_CHANNELS];
-@@ -776,7 +778,28 @@
+@@ -776,7 +778,7 @@
  
  static void I_SDL_PrecacheSounds(sfxinfo_t *sounds, int num_sounds)
  {
 -    // no-op
-+    char namebuf[9];
-+    int i;
-+
-+    // SPARC port: converting a sound the first time it is played holds
-+    // the game up for 6 ms on average and up to 18, so do them all now.
-+
-+    if (!sparcmix.on)
-+    {
-+        return;
-+    }
-+
-+    for (i = 0; i < num_sounds; ++i)
-+    {
-+        GetSfxLumpName(&sounds[i], namebuf, sizeof(namebuf));
-+
-+        sounds[i].lumpnum = W_CheckNumForName(namebuf);
-+
-+        if (sounds[i].lumpnum != -1)
-+        {
-+            CacheSFX(&sounds[i]);
-+        }
-+    }
++    I_SPARC_SoundPrecache(sounds, num_sounds, GetSfxLumpName, CacheSFX);
  }
  
  #endif
-@@ -836,6 +859,11 @@
+@@ -836,6 +838,11 @@
      // the channel before calling it.  This is undesirable as it may lead
      // to the channel volumes resetting briefly.
  
@@ -80,7 +30,7 @@
      if (setpanning_workaround)
      {
          Mix_UnregisterAllEffects(handle);
-@@ -869,6 +897,8 @@
+@@ -869,6 +876,8 @@
      // Release a sound effect if there is already one playing
      // on this channel
  
@@ -89,7 +39,7 @@
      ReleaseSoundOnChannel(channel);
  
      // Get the sound data
-@@ -882,7 +912,12 @@
+@@ -882,7 +891,12 @@
  
      // play sound
  
@@ -103,7 +53,7 @@
  
      channels_playing[channel] = sfxinfo;
  
-@@ -900,7 +935,10 @@
+@@ -900,7 +914,10 @@
          return;
      }
  
@@ -115,7 +65,7 @@
  
      // Sound data is no longer needed; release the
      // sound data being used for this channel
-@@ -911,11 +949,18 @@
+@@ -911,11 +928,18 @@
  
  static boolean I_SDL_SoundIsPlaying(int handle)
  {
@@ -134,7 +84,7 @@
      return Mix_Playing(handle);
  }
  
-@@ -1010,6 +1055,8 @@
+@@ -1010,6 +1034,8 @@
  
      Mix_QuerySpec(&mixer_freq, &mixer_format, &mixer_channels);
  
@@ -322,147 +272,4 @@
 +
      SetSDLVideoDriver();
      SetWindowPositionVars();
- 
-@@ -2148,6 +2215,7 @@
- 
- void I_BindVideoVariables(void)
- {
-+    I_SPARC_BindVariables();
-     M_BindIntVariable("use_mouse",                 &usemouse);
-     M_BindIntVariable("autoadjust_video_settings", &autoadjust_video_settings);
-     M_BindIntVariable("fullscreen",                &fullscreen);
---- a/src/m_config.c
-+++ b/src/m_config.c
-@@ -846,6 +846,99 @@
-     CONFIG_VARIABLE_INT(png_screenshots),
- 
-     //!
-+    // SPARC: 0 for the plain picture, 1 for smoothing, 2 for fast
-+    // smoothing (up and down only), which differs from 1 only where a
-+    // pixel is 4 across and 2 or more down.
-+    //
-+
-+    CONFIG_VARIABLE_INT(sparc_effect),
-+
-+    //!
-+    // SPARC: if non-zero, alternate frames draw alternate rows.
-+    //
-+
-+    CONFIG_VARIABLE_INT(sparc_interlace),
-+
-+    //!
-+    // SPARC: if non-zero, the picture is shown as on a
-+    // terminal: 1 for a green screen, 2 for amber, 3 for white.
-+    //
-+
-+    CONFIG_VARIABLE_INT(sparc_terminal),
-+
-+    //!
-+    // SPARC: terminal mode, if zero there are no scan lines.
-+    //
-+
-+    CONFIG_VARIABLE_INT(sparc_scanlines),
-+
-+    //!
-+    // SPARC: terminal mode, how much the dark end is lifted,
-+    // in percent (100 is not at all).
-+    //
-+
-+    CONFIG_VARIABLE_INT(sparc_terminal_contrast),
-+
-+    //!
-+    // SPARC: terminal mode, the brightest green, in percent.
-+    //
-+
-+    CONFIG_VARIABLE_INT(sparc_terminal_bright),
-+
-+    //!
-+    // SPARC: terminal mode, the luminance at which white
-+    // starts to come in, in percent.
-+    //
-+
-+    CONFIG_VARIABLE_INT(sparc_terminal_white),
-+
-+    //!
-+    // SPARC: if non-zero, time each frame to avoid tearing.
-+    //
-+
-+    CONFIG_VARIABLE_INT(sparc_vsync),
-+
-+    //!
-+    // SPARC: tear avoidance, correction to where the beam is
-+    // taken to be, in scan lines.
-+    //
-+
-+    CONFIG_VARIABLE_INT(sparc_vsync_offset),
-+
-+    //!
-+    // SPARC: tear avoidance, allowance for the copy being held
-+    // up, in microseconds.
-+    //
-+
-+    CONFIG_VARIABLE_INT(sparc_vsync_slack),
-+
-+    //!
-+    // SPARC: lines in the console's video mode, 400 or 480.
-+    // With 480 the picture is made a fifth taller to fill them.
-+    //
-+
-+    CONFIG_VARIABLE_INT(sparc_console_lines),
-+
-+    //!
-+    // SPARC: if zero, the SX accelerator is not used.
-+    //
-+
-+    CONFIG_VARIABLE_INT(sparc_sx),
-+
-+    //!
-+    // SPARC: if zero, the window is not moved sideways onto
-+    // an 8-pixel boundary.
-+    //
-+
-+    CONFIG_VARIABLE_INT(sparc_snap),
-+
-+    //!
-+    // SPARC: if zero, the picture is always drawn through SDL.
-+    //
-+
-+    CONFIG_VARIABLE_INT(sparc_direct),
-+
-+    //!
-     // @game doom strife
-     //
-     // If non-zero, the Vanilla savegame limit is enforced; if the
---- a/src/m_fixed.c
-+++ b/src/m_fixed.c
-@@ -30,13 +30,7 @@
- 
- // Fixme. __USE_C_FIXED__ or something.
- 
--fixed_t
--FixedMul
--( fixed_t	a,
--  fixed_t	b )
--{
--    return ((int64_t) a * (int64_t) b) >> FRACBITS;
--}
-+// FixedMul is now a static inline in m_fixed.h
- 
- 
- 
---- a/src/m_fixed.h
-+++ b/src/m_fixed.h
-@@ -31,7 +31,12 @@
- 
- typedef int fixed_t;
- 
--fixed_t FixedMul	(fixed_t a, fixed_t b);
-+// SPARC port: inlined, this is called millions of times per second.
-+#include <stdint.h>
-+static inline fixed_t FixedMul(fixed_t a, fixed_t b)
-+{
-+    return ((int64_t) a * (int64_t) b) >> FRACBITS;
-+}
- fixed_t FixedDiv	(fixed_t a, fixed_t b);
- 
  

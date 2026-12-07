@@ -1,10 +1,12 @@
 //
 // SPARC port: settings.
 //
-// Each setting is a variable in chocolate-doom.cfg.  Those that one
-// might want to change for a single run can also be given on the
-// command line, which wins; what is given there is not written back to
-// the file.
+// The settings are kept in a file of the port's own, sparc.cfg, beside
+// chocolate-doom.cfg (or the file named after -sparcconfig), one
+// "name value" to a line.  If there is none, one is written with
+// everything as it starts out.  Those that one might want to change
+// for a single run can also be given on the command line, which wins;
+// what is given there is not written back to the file.
 //
 //   in the file                  on the command line
 //   sparc_effect 0/1/2            -plain, -smooth, -vsmooth
@@ -58,23 +60,32 @@ static sparc_settings_t sparccfg =
     SPARC_FX_NONE, 0, 0, 1, 300, 88, 70, 0, 0, 300, 400, 1, 1, 1
 };
 
-static void SPARC_BindSettings(void)
+static const struct
 {
-    M_BindIntVariable("sparc_effect",            &sparccfg.effect);
-    M_BindIntVariable("sparc_interlace",         &sparccfg.interlace);
-    M_BindIntVariable("sparc_terminal",          &sparccfg.terminal);
-    M_BindIntVariable("sparc_scanlines",         &sparccfg.scanlines);
-    M_BindIntVariable("sparc_terminal_contrast", &sparccfg.terminal_contrast);
-    M_BindIntVariable("sparc_terminal_bright",   &sparccfg.terminal_bright);
-    M_BindIntVariable("sparc_terminal_white",    &sparccfg.terminal_white);
-    M_BindIntVariable("sparc_vsync",             &sparccfg.vsync);
-    M_BindIntVariable("sparc_vsync_offset",      &sparccfg.vsync_offset);
-    M_BindIntVariable("sparc_vsync_slack",       &sparccfg.vsync_slack);
-    M_BindIntVariable("sparc_console_lines",     &sparccfg.console_lines);
-    M_BindIntVariable("sparc_sx",                &sparccfg.sx);
-    M_BindIntVariable("sparc_snap",              &sparccfg.snap);
-    M_BindIntVariable("sparc_direct",            &sparccfg.direct);
-}
+    const char *name;
+    int *value;
+} sparc_vars[] =
+{
+    { "sparc_effect",            &sparccfg.effect },
+    { "sparc_interlace",         &sparccfg.interlace },
+    { "sparc_terminal",          &sparccfg.terminal },
+    { "sparc_scanlines",         &sparccfg.scanlines },
+    { "sparc_terminal_contrast", &sparccfg.terminal_contrast },
+    { "sparc_terminal_bright",   &sparccfg.terminal_bright },
+    { "sparc_terminal_white",    &sparccfg.terminal_white },
+    { "sparc_vsync",             &sparccfg.vsync },
+    { "sparc_vsync_offset",      &sparccfg.vsync_offset },
+    { "sparc_vsync_slack",       &sparccfg.vsync_slack },
+    { "sparc_console_lines",     &sparccfg.console_lines },
+    { "sparc_sx",                &sparccfg.sx },
+    { "sparc_snap",              &sparccfg.snap },
+    { "sparc_direct",            &sparccfg.direct },
+};
+
+// Read sparccfg from the file and write it there; in i_sparc.h.
+
+static void SPARC_LoadSettings(void);
+static void SPARC_SaveSettings(void);
 
 // -name turns *v on and -noname turns it off.
 
@@ -117,6 +128,7 @@ static const sparc_settings_t *SPARC_Settings(void)
     }
 
     made = true;
+    SPARC_LoadSettings();
     s = sparccfg;
 
     // Of -plain, -smooth and -vsmooth, the last one given counts.

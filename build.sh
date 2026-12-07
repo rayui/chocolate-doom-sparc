@@ -48,8 +48,6 @@ prepare()
     if [ ! -d SDL_mixer-1.2.12 ]
     then
         tar xzf ../dl/SDL_mixer-1.2.12.tar.gz
-        (cd SDL_mixer-1.2.12 &&
-            patch -p1 < "$HERE/patches/SDL_mixer-1.2.12.patch")
     fi
 
     [ -d SDL_net-1.2.8 ] || tar xzf ../dl/SDL_net-1.2.8.tar.gz

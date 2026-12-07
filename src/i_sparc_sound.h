@@ -129,6 +129,35 @@ static void I_SPARC_SoundInit(int freq, int format, int channels)
     Mix_SetPostMix(SPARC_MixPostMix, NULL);
 }
 
+// Converting a sound the first time it is played holds the game up
+// for 6 ms on average and up to 18 on a 75MHz SuperSPARC, so do them
+// all at the start.  name and cache are i_sdlsound.c's own functions.
+
+static void I_SPARC_SoundPrecache(sfxinfo_t *sounds, int num_sounds,
+                                  void (*name)(sfxinfo_t *, char *, size_t),
+                                  boolean (*cache)(sfxinfo_t *))
+{
+    char namebuf[9];
+    int i;
+
+    if (!sparcmix.on)
+    {
+        return;
+    }
+
+    for (i = 0; i < num_sounds; ++i)
+    {
+        name(&sounds[i], namebuf, sizeof(namebuf));
+
+        sounds[i].lumpnum = W_CheckNumForName(namebuf);
+
+        if (sounds[i].lumpnum != -1)
+        {
+            cache(&sounds[i]);
+        }
+    }
+}
+
 // Each of these returns true if it dealt with the request, false if
 // SDL_mixer's channels are in use and the caller should carry on.
 

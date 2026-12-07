@@ -147,7 +147,8 @@ static int strcmp(const char *a, const char *b)
 }
 static int M_CheckParm(char *s) { return 0; }
 static int M_CheckParmWithArgs(char *s, int n) { return 0; }
-static void M_BindIntVariable(const char *name, int *v) { }
+static void SPARC_LoadSettings(void) { }
+static void SPARC_SaveSettings(void) { }
 static void (*exit_fn)(void);
 static int atexit(void (*f)(void)) { exit_fn = f; return 0; }
 

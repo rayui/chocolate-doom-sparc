@@ -105,14 +105,14 @@ How it looks:
 Sound:
 
 * **Sound effects and OPL music**, as in Chocolate Doom.
-* **A leaner sound mixer**, a faster stereo positioning routine in
-  SDL_mixer, and a deeper queue in SDL's Sun audio driver so that
-  sound doesn't break up when the audio thread is held up.
+* **A leaner sound mixer**, and a deeper queue in SDL's Sun audio
+  driver so that sound doesn't break up when the audio thread is held
+  up.
 
 And:
 
-* **Settings in `chocolate-doom.cfg`**, with arguments to override
-  the ones that change from run to run.
+* **Settings in a file of its own**, `sparc.cfg`, with arguments to
+  override the ones that change from run to run.
 * **Quicker starts**: the tables Chocolate Doom builds for its
   stretched modes, a quarter of a minute's work on this machine, are
   not needed and not built.
@@ -285,19 +285,18 @@ screen, to the rows below in a quarter of the time.
 
 **Sound.**  Sound runs on a second thread, but the machine has one
 CPU, so every millisecond of mixing comes out of the frame rate.
-SDL_mixer's stereo positioning converted every sample to floating
-point and back, which took a tenth of the machine; it is now integer
-arithmetic.  Mixing the effects took three passes over each sound
-and now takes one, straight into the output buffer after the music.
+SDL_mixer mixed the effects in three passes over each sound, one of
+them a stereo positioning routine that converted every sample to
+floating point and back and took a tenth of the machine.  The port
+mixes them itself in one pass of integer arithmetic, straight into
+the output buffer after the music.
 SDL's Sun audio driver keeps two fragments queued, not one, so
 that a late audio thread no longer means a gap.  And every sound is
 converted to the output format at start-up; before, each was
 converted the first time it was heard, holding the game up for as
 much as 18 ms.
 
-**In the game.**  One change: `FixedMul`, the fixed-point multiply
-that the renderer calls millions of times a second, is inlined.  The
-compiler is gcc 4.8.5 for the SuperSPARC, with `-O3 -funroll-loops`.
+**In the game.**  Nothing is changed.  The compiler is gcc 4.8.5 for the SuperSPARC, with `-O3 -funroll-loops`.
 
 **Tear avoidance without the wait.**  Waiting for vertical retrace
 before each frame cost a quarter of the frame rate.  The port
@@ -315,11 +314,14 @@ With `DISPLAY` set it opens an X window; without, or with `-console`,
 it takes over the console.  You need your own WAD file.
 
 The picture is plain by default: no effect, no interlace, no tear
-avoidance.  Every setting is a variable in `chocolate-doom.cfg`.  The
-ones you might change for a single run also have arguments, which
-override the file and are not saved.
+avoidance.  The settings are kept in `sparc.cfg`, a file of the
+port's own beside `chocolate-doom.cfg` (in `~/.chocolate-doom/`), one
+`name value` to a line; the game writes one with everything as it
+starts out if there is none.  `-sparcconfig <file>` reads another
+file instead.  The ones you might change for a single run also have
+arguments, which override the file and are not saved.
 
-| In `chocolate-doom.cfg` | Argument | | Where |
+| In `sparc.cfg` | Argument | | Where |
 |---|---|---|---|
 | `sparc_effect` 0, 1, 2 | `-plain`, `-smooth`, `-vsmooth` | No effect, smoothing, or fast smoothing (up and down only).  2 is the same as 1 except where a pixel is 4 across and 2 or more down (the console, and full screen under X).  The last argument given counts. | console, X |
 | `sparc_interlace` | `-interlace`, `-nointerlace` | Alternate frames write alternate screen rows.  Not with scan lines. | console, X |
@@ -328,7 +330,7 @@ override the file and are not saved.
 | `sparc_terminal_contrast` | | Terminal mode: how much the dark end is lifted, percent (default 300; 100 is none). | console, X |
 | `sparc_terminal_bright` | | Terminal mode: the brightest green, percent (default 88). | console, X |
 | `sparc_terminal_white` | | Terminal mode: the luminance at which white starts to come in, percent (default 70). | console, X |
-| `sparc_vsync` | `-vsync`, `-novsync` | Tear avoidance.  Prints how many frames tore, on exit. | console, X |
+| `sparc_vsync` | `-vsync`, `-novsync` | Tear avoidance. | console, X |
 | `sparc_vsync_offset` | | Tear avoidance: correction to where the beam is taken to be, in scan lines (default 0). | console, X |
 | `sparc_vsync_slack` | | Tear avoidance: allowance for the copy being held up, microseconds (default 300). | console, X |
 | `sparc_console_lines` | | 400 (the default) or 480.  Either way the picture fills the screen; with 480 there are more lines and the picture is stretched a fifth taller to fill them, at some cost in speed. | console |
@@ -339,7 +341,7 @@ override the file and are not saved.
 | | `-console` | Use the console even if `DISPLAY` is set. | |
 
 For example, to make smoothing the usual picture, put this in
-`~/.chocolate-doom/chocolate-doom.cfg`:
+`~/.chocolate-doom/sparc.cfg`:
 
     sparc_effect 1
 
@@ -399,7 +401,7 @@ console mode gave about -7.  To find it for yours, on a cgfourteen:
    whole and settle half way between them.
 
 4. Enter saves the number as `sparc_vsync_offset` in
-   `chocolate-doom.cfg` and leaves; Escape leaves without saving.
+   `sparc.cfg` and leaves; Escape leaves without saving.
 
 Then play with `-vsync`.  About one frame in a hundred will still
 tear: Solaris holds the program up for 6 ms once a second (see
@@ -450,16 +452,16 @@ The game is cross-compiled on Linux.
        ./build.sh all
 
    This fetches Chocolate Doom, SDL 1.2, SDL_mixer and SDL_net, applies
-   the patches, and builds everything statically under `work/`.  The
+   the two patches, and builds everything statically under `work/`.  The
    script is the same commands that were used by hand, but it has not
    itself been run from start to finish.
 
 ## Layout
 
-    patches/    changes to Chocolate Doom, SDL 1.2 and SDL_mixer
+    patches/    changes to Chocolate Doom and SDL 1.2
     src/        files added to Chocolate Doom's src/
-      i_sparc.h          the handful of calls i_video.c makes
-      i_sparc_opt.h      settings: configuration file and arguments
+      i_sparc.h          the handful of calls i_video.c makes; sparc.cfg
+      i_sparc_opt.h      settings: what they are, and the arguments
       i_sparc_sx.h       the SX accelerator
       i_sparc_draw.h     drawing the picture; effects, terminal mode
       i_sparc_vsync.h    tear avoidance
@@ -470,10 +472,12 @@ The game is cross-compiled on Linux.
     tools/      fixconsole, which puts a console right after a kill
     docs/       what was learned about the hardware
 
-The changes to Chocolate Doom's own files are kept small: `i_video.c`
-calls eleven functions from `i_sparc.h`, which do nothing on any other
-machine, `i_sdlsound.c` calls five from `i_sparc_sound.h`, and
-`m_config.c` lists the settings.
+The changes to Chocolate Doom's own files are kept small, 76 lines
+added in all: `i_video.c` calls ten functions from `i_sparc.h`, which
+do nothing on any other machine, and leaves out the disk icon;
+`i_sdlsound.c` calls six from `i_sparc_sound.h`; and `i_swap.h` has a
+fix for big-endian machines.  SDL has two changes, both to its audio
+(see "How the speed was got"); SDL_mixer and SDL_net are as released.
 
 ## Testing without the machine
 

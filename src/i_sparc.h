@@ -104,11 +104,70 @@ static boolean I_SPARC_DrawTall(screen_mode_t *mode, const byte *src,
     return SPARC_DrawTall(mode, src, dest, pitch);
 }
 
-// The settings kept in the configuration file.
+// The settings file: sparc.cfg in the directory chocolate-doom.cfg is
+// in, unless another is named.
 
-static void I_SPARC_BindVariables(void)
+static FILE *SPARC_OpenSettings(const char *how)
 {
-    SPARC_BindSettings();
+    int p = M_CheckParmWithArgs("-sparcconfig", 1);
+    char *path = p > 0 ? M_StringDuplicate(myargv[p + 1])
+                       : M_StringJoin(configdir, "sparc.cfg", NULL);
+    FILE *f = fopen(path, how);
+
+    free(path);
+    return f;
+}
+
+static void SPARC_SaveSettings(void)
+{
+    FILE *f = SPARC_OpenSettings("w");
+    unsigned int i;
+
+    if (f == NULL)
+    {
+        return;
+    }
+
+    for (i = 0; i < sizeof(sparc_vars) / sizeof(*sparc_vars); ++i)
+    {
+        fprintf(f, "%-29s %d\n", sparc_vars[i].name, *sparc_vars[i].value);
+    }
+
+    fclose(f);
+}
+
+static void SPARC_LoadSettings(void)
+{
+    FILE *f = SPARC_OpenSettings("r");
+    char line[128], name[64];
+    unsigned int i;
+    int v;
+
+    if (f == NULL)
+    {
+        // Leave one to be edited.
+
+        SPARC_SaveSettings();
+        return;
+    }
+
+    while (fgets(line, sizeof(line), f) != NULL)
+    {
+        if (sscanf(line, "%63s %d", name, &v) != 2)
+        {
+            continue;
+        }
+
+        for (i = 0; i < sizeof(sparc_vars) / sizeof(*sparc_vars); ++i)
+        {
+            if (!strcmp(name, sparc_vars[i].name))
+            {
+                *sparc_vars[i].value = v;
+            }
+        }
+    }
+
+    fclose(f);
 }
 
 // The game has a new palette: change it to suit the mode.
@@ -159,6 +218,15 @@ static void I_SPARC_WindowGone(void)
 
 static void I_SPARC_Shutdown(void)
 {
+    if (sc.active)
+    {
+        // There is nowhere to show the text screen the game ends with,
+        // and it would wait for a key.  This is the one switch for it
+        // that isn't written to the configuration file.
+
+        screensaver_mode = true;
+    }
+
     I_CG14_Detach();
     I_SunCons_Shutdown();
 }
@@ -173,7 +241,6 @@ static inline boolean I_SPARC_NoTables(screen_mode_t *mode) { return false; }
 static inline boolean I_SPARC_DrawTall(screen_mode_t *mode, const byte *src,
                                       byte *dest, int pitch)
 { return false; }
-static inline void I_SPARC_BindVariables(void) { }
 static inline void I_SPARC_Palette(SDL_Color *palette) { }
 static inline boolean I_SPARC_ConsoleFrame(byte *src, SDL_Color *palette,
                                           boolean *palette_to_set)

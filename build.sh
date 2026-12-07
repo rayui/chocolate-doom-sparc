@@ -1,6 +1,6 @@
 #!/bin/sh
 #
-# Cross-build Chocolate Doom for a SPARCstation 20 running Solaris 9.
+# Cross-build Chocolate Doom for SPARC Solaris 9 (sun4m).
 #
 #   ./build.sh prepare    fetch the sources, apply the patches
 #   ./build.sh all        prepare, then build SDL, SDL_mixer, SDL_net
@@ -24,11 +24,11 @@ prepare()
     mkdir -p "$W/dl" "$W/src"
     cd "$W/dl"
 
-    [ -f chocolate-doom-2.2.1.tar.gz ] || curl -LO \
-        https://www.chocolate-doom.org/downloads/2.2.1/chocolate-doom-2.2.1.tar.gz
-    [ -f SDL_mixer-1.2.12.tar.gz ] || curl -LO \
+    [ -f chocolate-doom-2.2.1.tar.gz ] || curl -fLO \
+        https://github.com/chocolate-doom/chocolate-doom/releases/download/chocolate-doom-2.2.1/chocolate-doom-2.2.1.tar.gz
+    [ -f SDL_mixer-1.2.12.tar.gz ] || curl -fLO \
         https://www.libsdl.org/projects/SDL_mixer/release/SDL_mixer-1.2.12.tar.gz
-    [ -f SDL_net-1.2.8.tar.gz ] || curl -LO \
+    [ -f SDL_net-1.2.8.tar.gz ] || curl -fLO \
         https://www.libsdl.org/projects/SDL_net/release/SDL_net-1.2.8.tar.gz
 
     cd "$W/src"

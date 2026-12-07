@@ -1,68 +1,61 @@
 //
-// SPARCstation 20 port: run on the bare Solaris console, without X.
+// SPARC port: run on the bare Solaris console, without X.
 //
-//  * Video: the cgfourteen is switched to a 1280x480 mode with
-//    VGA-like sync rates (54MHz pixel clock, the slowest the driver
-//    will accept), and Doom's 320x200 screen is drawn 4x wide and 2x
-//    tall straight into the 8-bit framebuffer.  The palette goes
-//    through the driver's colour lookup tables.
+//  * Video: the cgfourteen is switched to a 1280x400 mode with the
+//    VGA text mode's sync rates (54MHz pixel clock, the slowest the
+//    driver will accept), and Doom's 320x200 screen is drawn 4x wide
+//    and 2x tall, filling it; or to 1280x480, with the picture made a
+//    fifth taller.  For smoothing the board is also put in
+//    32-bit pixel mode.  The drawing itself is in i_sparc_draw.h,
+//    shared with the X window code; the settings are in i_sparc_opt.h.
+//    A cgsix can't change its resolution: there the picture is drawn
+//    3x in the middle of the screen as it is, with no effects.
 //  * Input: raw up/down events from /dev/kbd, and deltas from
 //    /dev/mouse.
-//  * Everything is put back on exit: resolution, colour tables,
-//    screen contents, keyboard and mouse modes.
+//  * Everything is put back on exit: resolution, pixel mode, colour
+//    tables, screen contents, keyboard and mouse modes.
 //
 // Used when there is no DISPLAY (and SDL_VIDEODRIVER isn't set), or
 // when -console is given.  SDL's dummy video driver is used underneath
 // so the rest of i_video.c carries on as normal.
 //
-// Environment:
-//   DOOM_INTERLACE   (or -interlace) alternate frames draw alternate
-//                    screen lines.  Needs the SX accelerator.
-//   DOOM_VSYNC       (or -vsync) avoid tearing by timing each screen
-//                    update against the monitor's beam (see i_cg14.h).
-//   DOOM_NOSX        don't use the SX accelerator.
-//
-// This file is included by i_video.c only.
+// Included by i_sparc.h only.
 //
 
 #ifndef I_SUNCONS_H
 #define I_SUNCONS_H
-
-#if defined(__sun) && defined(__sparc)
-
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#include <signal.h>
-#include <unistd.h>
-#include <fcntl.h>
-#include <errno.h>
-#include <sys/types.h>
-#include <sys/time.h>
-#include <sys/mman.h>
-#include <sys/ioccom.h>
-#include <sys/cg14io.h>
-#include <sys/kbio.h>
-#include <sys/kbd.h>
-#include <sys/vuid_event.h>
-
-#define I_SUNCONS_SUPPORTED
 
 #define SC_NORM_W 1280
 #define SC_NORM_H 1024
 #define SC_NORM_PIXFREQ 135000000
 
 #define SC_GAME_W 1280
-#define SC_GAME_H 480
+#define SC_GAME_H (sc.lines)     // 400 or 480: see sc_res_game
+#define SC_GAME_LEN (SC_GAME_W * SC_GAME_H)
+
+// Where the picture goes on the screen: all over it.
+
+#define SC_PIC_XS 4
+#define SC_PIC_YS 2
 
 // The console's normal mode, as the PROM sets it up (1280x1024x76).
 
 static struct mdi_set_resolution sc_res_normal =
     { 135000000, 81130, 32, 64, 288, 1280, 384, 76, 2, 8, 32, 1024, 42 };
 
-// 1280x480 at about 32.5kHz / 62Hz.
+// 1280x400 at 31.5kHz / 70Hz, the sync rates of the VGA text mode:
+// the picture fills the screen.  (54 MHz is the slowest pixel clock
+// there is, so the line can't be filled as far as VGA fills it, and
+// a narrow band is left at each side.)
 
 static struct mdi_set_resolution sc_res_game =
+    { 54000000, 31469, 80, 208, 148, 1280, 436, 70, 12, 2, 35, 400, 49 };
+
+// 1280x480 at about 32.5kHz / 62Hz (sparc_console_lines 480): more
+// lines, and the picture is made a fifth taller to fill them, which
+// costs a fifth more copying.
+
+static struct mdi_set_resolution sc_res_game480 =
     { 54000000, 32452, 32, 192, 160, 1280, 384, 62, 10, 2, 33, 480, 45 };
 
 static const int sc_luts[2] = { MDI_CLUT1, MDI_CLUT2 };
@@ -74,7 +67,15 @@ static struct
     boolean signals_set;
 
     int fb_fd;
-    byte *fb;               // mapping of the 1280x480 screen
+    byte *fb;               // the plane the picture is drawn in: the
+                            // 8-bit screen, or the blue plane
+    byte *xp, *gp;          // X and green planes, in 32-bit mode
+    boolean mode32;
+    boolean cg6;            // a cgsix, not a cgfourteen
+    int cg6_w, cg6_h;
+    byte cg6_r[256], cg6_g[256], cg6_b[256];    // its colours as found
+    boolean cg6_cmap_saved;
+    sparc_target_t target;
     byte *saved_screen;     // copy of the 1280x1024 console screen
 
     boolean lut_saved[2];
@@ -91,75 +92,11 @@ static struct
     boolean shift_down;
     int buttons;
 
-    boolean full_redraw;
-    byte prev[SCREENWIDTH * SCREENHEIGHT];
-    uint32_t expand[256];
-
-    // SX accelerator (see i_cg14.h); sx_regs is NULL if not in use.
-
-    int sx_fd;
-    volatile struct sx_register_address *sx_regs;
-    byte *sx_fb;            // SX view of fb
-    byte *sx_stage;         // uncached copy of the rows being drawn
-    byte *sx_stageview;     // SX view of sx_stage
-    size_t sx_stagelen;
-    boolean interlace;
     hrtime_t copy_ns;
-    hrtime_t row_time[SCREENHEIGHT];
-    unsigned int field;
-    byte pending[SCREENHEIGHT];     // other field of this row is stale
-
-    // -noise / -smooth (see i_cg14.h): the board is put in 32-bit
-    // pixel mode, the picture goes in the blue plane as before, and
-    // the display hardware blends in a second source for each pixel.
-
-    boolean comb;           // -comb: interleave with a shifted copy
-    boolean fx;             // 32-bit mode with blending in use
-    boolean fx_grain, fx_smooth;
-    int fx_strength;
-    byte *xp, *gp;          // X and green planes
-    byte *sx_gp;            // SX view of the green plane
-    boolean xlut_saved;
-    byte xlut_old[4];
-    unsigned int fx_seed;
+    int lines;              // visible lines in the game's mode
+    int blank;              // lines from the retrace interrupt to line 0
+    int total;              // lines in a whole refresh
 } sc;
-
-#define SC_PIC_Y ((SC_GAME_H - SCREENHEIGHT * 2) / 2)
-#define SC_PIC_H (SCREENHEIGHT * 2)
-
-// New random numbers for one row of the picture: in the green plane
-// for plain grain, in the X plane (a choice of three blend entries)
-// for grain with smoothing.
-
-static void SC_FxNoiseRow(int y)
-{
-    unsigned int *p = (unsigned int *)
-        ((sc.fx_smooth ? sc.xp : sc.gp) + (SC_PIC_Y + y) * SC_GAME_W);
-    int i;
-
-    if (sc.fx_smooth)
-    {
-        static const unsigned int pick[4] = { 1, 2, 3, 1 };
-
-        for (i = 0; i < SC_GAME_W / 4; ++i)
-        {
-            unsigned int v;
-
-            sc.fx_seed = sc.fx_seed * 1103515245 + 12345;
-            v = sc.fx_seed >> 12;
-            p[i] = (pick[v & 3] << 24) | (pick[(v >> 2) & 3] << 16)
-                 | (pick[(v >> 4) & 3] << 8) | pick[(v >> 6) & 3];
-        }
-    }
-    else
-    {
-        for (i = 0; i < SC_GAME_W / 4; ++i)
-        {
-            sc.fx_seed = sc.fx_seed * 1103515245 + 12345;
-            p[i] = sc.fx_seed ^ (sc.fx_seed >> 13);
-        }
-    }
-}
 
 // The header only says "int" for the pixel mode call's argument: try
 // it as the value itself, then as a pointer to it.  Returns true once
@@ -196,228 +133,87 @@ static boolean SC_PixelMode(int mode)
     return false;
 }
 
-// Switch the board to 32-bit pixels and set up the blend.  Called with
-// the 1280x480 resolution already set and nothing mapped.  Returns
-// false, with the board back in 8-bit mode, if it can't be done.
+// Map the screen: in 32-bit mode the three planes we use, otherwise
+// the 8-bit framebuffer.  Returns false if it can't be mapped.
 
-static boolean SC_FxInit(void)
+static boolean SC_MapScreen(void)
 {
-    static byte entries[4] = { 0x44, 0x66, 0x56, 0xa6 };
-    struct mdi_set_xlut xl;
-    size_t len = SC_GAME_W * SC_GAME_H;
-    void *b, *x, *g, *r;
-    int y;
+    void *b, *x = MAP_FAILED, *g = MAP_FAILED, *r;
 
-    if (!SC_PixelMode(MDI_32_PIX))
+    if (sc.mode32)
     {
-        printf("I_SunCons: can't set 32-bit pixels; no grain or "
-               "smoothing.\n");
-        SC_PixelMode(MDI_8_PIX);
-        return false;
+        b = mmap(0, SC_GAME_LEN, PROT_READ | PROT_WRITE, MAP_SHARED,
+                 sc.fb_fd, MDI_PLANAR_B32_MAP);
+        x = mmap(0, SC_GAME_LEN, PROT_READ | PROT_WRITE, MAP_SHARED,
+                 sc.fb_fd, MDI_PLANAR_X32_MAP);
+        g = mmap(0, SC_GAME_LEN, PROT_READ | PROT_WRITE, MAP_SHARED,
+                 sc.fb_fd, MDI_PLANAR_G32_MAP);
+        r = mmap(0, SC_GAME_LEN, PROT_READ | PROT_WRITE, MAP_SHARED,
+                 sc.fb_fd, MDI_PLANAR_R32_MAP);
+
+        // The red plane is only cleared.
+
+        if (r != MAP_FAILED)
+        {
+            memset(r, 0, SC_GAME_LEN);
+            munmap(r, SC_GAME_LEN);
+        }
+
+        if (b == MAP_FAILED || x == MAP_FAILED || g == MAP_FAILED
+         || r == MAP_FAILED)
+        {
+            if (b != MAP_FAILED) munmap(b, SC_GAME_LEN);
+            if (x != MAP_FAILED) munmap(x, SC_GAME_LEN);
+            if (g != MAP_FAILED) munmap(g, SC_GAME_LEN);
+            return false;
+        }
+
+        // X bytes of 0: X look-up entry 0, the picture alone.
+
+        memset(x, 0, SC_GAME_LEN);
+        memset(g, 0, SC_GAME_LEN);
+        sc.xp = (byte *) x;
+        sc.gp = (byte *) g;
+    }
+    else
+    {
+        b = mmap(0, SC_GAME_LEN, PROT_READ | PROT_WRITE, MAP_SHARED,
+                 sc.fb_fd, 0);
+
+        if (b == MAP_FAILED)
+        {
+            return false;
+        }
     }
 
-    b = mmap(0, len, PROT_READ | PROT_WRITE, MAP_SHARED, sc.fb_fd,
-             MDI_PLANAR_B32_MAP);
-    x = mmap(0, len, PROT_READ | PROT_WRITE, MAP_SHARED, sc.fb_fd,
-             MDI_PLANAR_X32_MAP);
-    g = mmap(0, len, PROT_READ | PROT_WRITE, MAP_SHARED, sc.fb_fd,
-             MDI_PLANAR_G32_MAP);
-    r = mmap(0, len, PROT_READ | PROT_WRITE, MAP_SHARED, sc.fb_fd,
-             MDI_PLANAR_R32_MAP);
-
-    if (b == MAP_FAILED || x == MAP_FAILED || g == MAP_FAILED
-     || r == MAP_FAILED)
-    {
-        if (b != MAP_FAILED) munmap(b, len);
-        if (x != MAP_FAILED) munmap(x, len);
-        if (g != MAP_FAILED) munmap(g, len);
-        if (r != MAP_FAILED) munmap(r, len);
-        printf("I_SunCons: can't map the 32-bit planes: %s\n",
-               strerror(errno));
-        SC_PixelMode(MDI_8_PIX);
-        return false;
-    }
-
-    memset(b, 0, len);
-    memset(x, 0, len);
-    memset(g, 0, len);
-    memset(r, 0, len);
-    munmap(r, len);
-
+    memset(b, 0, SC_GAME_LEN);
     sc.fb = (byte *) b;
-    sc.xp = (byte *) x;
-    sc.gp = (byte *) g;
-
-    // X look-up entries: 0 = the picture alone (the border); 1 = the
-    // picture through table 1 blended with the green plane through
-    // table 2; 2 and 3 = the same through tables 1/1 and 2/2.  The
-    // mask is the bits to change, whatever the header says.
-
-    memset(&xl, 0, sizeof(xl));
-    xl.mask = 0xff;
-    xl.index = 0;
-    xl.count = 4;
-    xl.xbuf = sc.xlut_old;
-    sc.xlut_saved = ioctl(sc.fb_fd, MDI_GET_XLUT, &xl) == 0;
-    xl.xbuf = entries;
-    ioctl(sc.fb_fd, MDI_SET_XLUT, &xl);
-
-    sc.fx_seed = 4711;
-
-    for (y = 0; y < SC_PIC_H; ++y)
-    {
-        // Smoothing: each game row's lower screen row would only be
-        // averaged with itself, so it is left unblended and the green
-        // plane is never written there.
-
-        if (sc.fx_smooth && (y & 1) != 0)
-        {
-            continue;
-        }
-
-        memset(sc.xp + (SC_PIC_Y + y) * SC_GAME_W, 1, SC_GAME_W);
-
-        if (sc.fx_grain)
-        {
-            SC_FxNoiseRow(y);
-        }
-    }
-
-    printf("I_SunCons: 32-bit pixels:%s%s.\n",
-           sc.fx_smooth ? " smoothing" : "", sc.fx_grain ? " grain" : "");
 
     return true;
 }
 
-static void SC_FxShutdown(void)
+static void SC_UnmapScreen(void)
 {
-    struct mdi_set_xlut xl;
-    size_t len = SC_GAME_W * SC_GAME_H;
-
-    if (!sc.fx)
+    if (sc.xp != NULL)
     {
-        return;
+        memset(sc.xp, 0, SC_GAME_LEN);
+        munmap((void *) sc.xp, SC_GAME_LEN);
+        sc.xp = NULL;
     }
 
-    sc.fx = false;
-
-    if (sc.xlut_saved)
+    if (sc.gp != NULL)
     {
-        memset(&xl, 0, sizeof(xl));
-        xl.mask = 0xff;
-        xl.index = 0;
-        xl.count = 4;
-        xl.xbuf = sc.xlut_old;
-        ioctl(sc.fb_fd, MDI_SET_XLUT, &xl);
+        memset(sc.gp, 0, SC_GAME_LEN);
+        munmap((void *) sc.gp, SC_GAME_LEN);
+        sc.gp = NULL;
     }
 
-    memset(sc.xp, 0, len);
-    memset(sc.gp, 0, len);
-    memset(sc.fb, 0, len);
-    munmap((void *) sc.xp, len);
-    munmap((void *) sc.gp, len);
-    munmap((void *) sc.fb, len);
-    sc.fb = NULL;
-
-    SC_PixelMode(MDI_8_PIX);
-}
-
-static void SC_SXShutdown(void)
-{
-    if (sc.sx_regs == NULL)
+    if (sc.fb != NULL)
     {
-        return;
+        memset(sc.fb, 0, SC_GAME_LEN);
+        munmap((void *) sc.fb, SC_GAME_LEN);
+        sc.fb = NULL;
     }
-
-    while (sc.sx_regs->s_csr & CG14_SX_BUSY)
-    {
-    }
-
-    munmap((void *) sc.sx_fb, SC_GAME_W * SC_GAME_H);
-
-    if (sc.sx_gp != NULL)
-    {
-        munmap((void *) sc.sx_gp, SC_GAME_W * SC_GAME_H);
-        sc.sx_gp = NULL;
-    }
-
-    munmap((void *) sc.sx_stageview, sc.sx_stagelen);
-    munmap((void *) sc.sx_regs, 4096);
-    close(sc.sx_fd);
-    sc.sx_regs = NULL;
-}
-
-static void SC_SXInit(void)
-{
-    sx_cachectrl_t cc;
-    void *regs, *fb, *view;
-
-    if (getenv("DOOM_NOSX") != NULL)
-    {
-        return;
-    }
-
-    sc.sx_fd = open("/dev/sx0", O_RDWR);
-
-    if (sc.sx_fd < 0)
-    {
-        return;
-    }
-
-    sc.sx_stagelen = (SCREENWIDTH * SCREENHEIGHT + 8191) & ~8191;
-
-    if (sc.sx_stage == NULL)
-    {
-        sc.sx_stage = memalign(4096, sc.sx_stagelen);
-    }
-
-    if (sc.sx_stage == NULL)
-    {
-        close(sc.sx_fd);
-        return;
-    }
-
-    memset(sc.sx_stage, 0, sc.sx_stagelen);
-
-    cc.sc_cmd = SX_PREP_FORSX;
-    cc.sc_orig_vaddr = (uint_t) sc.sx_stage;
-    cc.sc_len = sc.sx_stagelen;
-
-    if (ioctl(sc.sx_fd, SX_CACHE_CTRL, &cc) < 0)
-    {
-        close(sc.sx_fd);
-        return;
-    }
-
-    regs = mmap(0, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE, sc.sx_fd,
-                SX_REG_MAP);
-    fb = mmap(0, SC_GAME_W * SC_GAME_H, PROT_READ | PROT_WRITE,
-              MAP_PRIVATE, sc.sx_fd, (off_t) sc.fb);
-    view = mmap(0, sc.sx_stagelen, PROT_READ | PROT_WRITE, MAP_PRIVATE,
-                sc.sx_fd, (off_t) sc.sx_stage);
-
-    if (regs == MAP_FAILED || fb == MAP_FAILED || view == MAP_FAILED)
-    {
-        if (regs != MAP_FAILED) munmap(regs, 4096);
-        if (fb != MAP_FAILED) munmap(fb, SC_GAME_W * SC_GAME_H);
-        if (view != MAP_FAILED) munmap(view, sc.sx_stagelen);
-        close(sc.sx_fd);
-        return;
-    }
-
-    if (sc.fx && sc.fx_smooth)
-    {
-        void *gv = mmap(0, SC_GAME_W * SC_GAME_H, PROT_READ | PROT_WRITE,
-                        MAP_PRIVATE, sc.sx_fd, (off_t) sc.gp);
-
-        sc.sx_gp = gv == MAP_FAILED ? NULL : (byte *) gv;
-    }
-
-    sc.sx_fb = (byte *) fb;
-    sc.sx_stageview = (byte *) view;
-    sc.sx_regs = (volatile struct sx_register_address *) regs;
-
-    printf("I_SunCons: using the SX accelerator.\n");
 }
 
 // Sun type 4/5 keyboard: key station code -> Doom key.
@@ -501,6 +297,149 @@ static void SC_RestoreLuts(void)
     }
 }
 
+// A cgsix console: the screen stays in the mode it is in, and the
+// picture goes in the middle of it at three times its size.
+
+#define SC_CG6_SCALE 3
+
+static void I_SunCons_Shutdown(void);
+
+static void SC_CG6Colours(byte *r, byte *g, byte *b)
+{
+    struct fbcmap cm;
+
+    cm.index = 0;
+    cm.count = 256;
+    cm.red = r;
+    cm.green = g;
+    cm.blue = b;
+    ioctl(sc.fb_fd, FBIOPUTCMAP, &cm);
+}
+
+static void SC_CG6Restore(void)
+{
+    size_t len = (size_t) sc.cg6_w * sc.cg6_h;
+
+    if (sc.fb != NULL)
+    {
+        if (sparcgx.fbc != NULL)
+        {
+            SPARC_GXWait();
+        }
+
+        if (sc.saved_screen != NULL)
+        {
+            memcpy(sc.fb, sc.saved_screen, len);
+        }
+        else
+        {
+            memset(sc.fb, 0, len);
+        }
+    }
+
+    if (sc.cg6_cmap_saved)
+    {
+        SC_CG6Colours(sc.cg6_r, sc.cg6_g, sc.cg6_b);
+    }
+}
+
+static boolean SC_CG6Init(void)
+{
+    static byte zero[256];
+    struct fbgattr ga;
+    struct fbcmap cm;
+    size_t len;
+    void *p, *r;
+
+    if (ioctl(sc.fb_fd, FBIOGATTR, &ga) < 0
+     || ga.real_type != FBTYPE_SUNFAST_COLOR || ga.fbtype.fb_depth != 8
+     || ga.fbtype.fb_width < SCREENWIDTH * SC_CG6_SCALE
+     || ga.fbtype.fb_height < SCREENHEIGHT * SC_CG6_SCALE)
+    {
+        return false;
+    }
+
+    sc.cg6_w = ga.fbtype.fb_width;
+    sc.cg6_h = ga.fbtype.fb_height;
+    len = (size_t) sc.cg6_w * sc.cg6_h;
+
+    p = mmap(0, len, PROT_READ | PROT_WRITE, MAP_SHARED, sc.fb_fd,
+             CG6_VADDR_COLOR);
+
+    if (p == MAP_FAILED)
+    {
+        return false;
+    }
+
+    sc.fb = (byte *) p;
+    sc.saved_screen = malloc(len);
+
+    if (sc.saved_screen != NULL)
+    {
+        memcpy(sc.saved_screen, sc.fb, len);
+    }
+
+    cm.index = 0;
+    cm.count = 256;
+    cm.red = sc.cg6_r;
+    cm.green = sc.cg6_g;
+    cm.blue = sc.cg6_b;
+    sc.cg6_cmap_saved = ioctl(sc.fb_fd, FBIOGETCMAP, &cm) == 0;
+
+    sc.cg6 = true;
+    sc.active = true;
+    sc.restored = false;
+    atexit(I_SunCons_Shutdown);
+
+    // Black until the game sets its palette.
+
+    SC_CG6Colours(zero, zero, zero);
+    memset(sc.fb, 0, len);
+
+    // The accelerator, for copying rows.
+
+    if (SPARC_Settings()->sx)
+    {
+        r = mmap(0, 8192, PROT_READ | PROT_WRITE, MAP_SHARED, sc.fb_fd,
+                 CG6_VADDR_FBC);
+
+        if (r != MAP_FAILED)
+        {
+            sparcgx.fbc = (volatile unsigned int *) r;
+            sparcgx.fb = sc.fb;
+            sparcgx.w = sc.cg6_w;
+            sparcgx.h = sc.cg6_h;
+        }
+    }
+
+    // The standard 1152x900 mode has 937 lines in all, 35 of them
+    // between the start of the sync pulse and the first one shown;
+    // only tear avoidance cares.
+
+    sc.lines = sc.cg6_h;
+    sc.blank = 35;
+    sc.total = sc.cg6_h + 37;
+
+    sc.target.fd = -1;
+    sc.target.pic = sc.fb;
+    sc.target.xpl = NULL;
+    sc.target.gpl = NULL;
+    sc.target.pitch = sc.cg6_w;
+    sc.target.lines = sc.cg6_h;
+    sc.target.xs = SC_CG6_SCALE;
+    sc.target.ys = SC_CG6_SCALE;
+    sc.target.px = ((sc.cg6_w - SCREENWIDTH * SC_CG6_SCALE) / 2) & ~7;
+    sc.target.py = (sc.cg6_h - SCREENHEIGHT * SC_CG6_SCALE) / 2;
+    sc.target.tall = false;
+    sc.target.vx0 = 0;
+    sc.target.vy0 = 0;
+    sc.target.vx1 = sc.cg6_w;
+    sc.target.vy1 = sc.cg6_h;
+    sc.target.own_tables = true;
+
+    return true;
+}
+
 // Put the console back the way we found it.  Safe to call more than
 // once, and from a signal handler.
 
@@ -526,18 +465,26 @@ static void I_SunCons_Shutdown(void)
         sc.ms_set = false;
     }
 
+    I_CG14_VsyncStop();
+
+    if (sc.cg6)
+    {
+        SC_CG6Restore();
+        return;
+    }
+
+    SPARC_FxShutdown();
+
     // The driver refuses to change resolution while we have the
     // framebuffer mapped.
 
-    I_CG14_VsyncStop();
-    SC_SXShutdown();
-    SC_FxShutdown();
+    SPARC_SXDropViews();
+    SC_UnmapScreen();
 
-    if (sc.fb != NULL)
+    if (sc.mode32)
     {
-        memset(sc.fb, 0, SC_GAME_W * SC_GAME_H);
-        munmap((void *) sc.fb, SC_GAME_W * SC_GAME_H);
-        sc.fb = NULL;
+        SC_PixelMode(MDI_8_PIX);
+        sc.mode32 = false;
     }
 
     ioctl(sc.fb_fd, MDI_SET_RESOLUTION, &sc_res_normal);
@@ -578,15 +525,66 @@ static void SC_InstallSignals(void)
     sc.signals_set = true;
 }
 
+static void SC_OpenInput(void)
+{
+    unsigned int i;
+    int v;
+
+    // Keyboard: raw up/down events, delivered to us and not the console.
+
+    for (i = 0; i < sizeof(sc_keymap) / sizeof(*sc_keymap); ++i)
+    {
+        sc_keytab[sc_keymap[i].code] = sc_keymap[i].key;
+    }
+
+    sc.kbd_fd = open("/dev/kbd", O_RDONLY | O_NONBLOCK);
+
+    if (sc.kbd_fd >= 0
+     && ioctl(sc.kbd_fd, KIOCGTRANS, &sc.kbd_old_trans) == 0
+     && ioctl(sc.kbd_fd, KIOCGDIRECT, &sc.kbd_old_direct) == 0)
+    {
+        v = 1;
+        ioctl(sc.kbd_fd, KIOCSDIRECT, &v);
+        v = TR_UNTRANS_EVENT;
+        ioctl(sc.kbd_fd, KIOCTRANS, &v);
+        sc.kbd_set = true;
+    }
+    else
+    {
+        printf("I_SunCons: no keyboard (/dev/kbd): %s\n", strerror(errno));
+    }
+
+    sc.ms_fd = open("/dev/mouse", O_RDONLY | O_NONBLOCK);
+
+    if (sc.ms_fd >= 0 && ioctl(sc.ms_fd, VUIDGFORMAT, &sc.ms_old_format) == 0)
+    {
+        v = VUID_FIRM_EVENT;
+        ioctl(sc.ms_fd, VUIDSFORMAT, &v);
+        sc.ms_set = true;
+    }
+}
+
 static void SC_VsyncCal(void);
 
 static boolean I_SunCons_Init(void)
 {
+    struct mdi_set_resolution *res = &sc_res_game;
     struct mdi_cfginfo cfg;
     struct mdi_set_clut c;
+    boolean cg14;
     void *p;
     unsigned int i;
-    int v;
+
+    if (SPARC_Settings()->console_lines == 480)
+    {
+        res = &sc_res_game480;
+    }
+
+    // The retrace interrupt comes at the start of the sync pulse.
+
+    sc.lines = res->vvistime;
+    sc.blank = res->vsync + res->vbporch - 1;
+    sc.total = res->vvistime + res->vblanking;
 
     sc.fb_fd = open("/dev/fb", O_RDWR);
 
@@ -596,12 +594,14 @@ static boolean I_SunCons_Init(void)
         return false;
     }
 
-    if (ioctl(sc.fb_fd, MDI_GET_CFGINFO, &cfg) < 0
-     || cfg.mdi_width != SC_NORM_W || cfg.mdi_height != SC_NORM_H
-     || cfg.mdi_mode != 8 || cfg.mdi_pixfreq != SC_NORM_PIXFREQ)
+    cg14 = ioctl(sc.fb_fd, MDI_GET_CFGINFO, &cfg) == 0;
+
+    if (cg14 ? cfg.mdi_width != SC_NORM_W || cfg.mdi_height != SC_NORM_H
+               || cfg.mdi_mode != 8 || cfg.mdi_pixfreq != SC_NORM_PIXFREQ
+             : !SC_CG6Init())
     {
         printf("I_SunCons: framebuffer isn't an 8-bit 1280x1024x76 "
-               "cgfourteen console; not touching it.\n");
+               "cgfourteen console or a cgsix; not touching it.\n");
         close(sc.fb_fd);
         return false;
     }
@@ -616,6 +616,17 @@ static boolean I_SunCons_Init(void)
     if (isatty(2))
     {
         freopen("/tmp/chocolate-doom.log", "a", stderr);
+    }
+
+    if (sc.cg6)
+    {
+        SPARC_Options();
+        SC_OpenInput();
+        printf("I_SunCons: running on the console, %dx%d in the middle "
+               "of a %dx%d cgsix%s.\n", SCREENWIDTH * SC_CG6_SCALE,
+               SCREENHEIGHT * SC_CG6_SCALE, sc.cg6_w, sc.cg6_h,
+               sparcgx.fbc != NULL ? ", with the GX accelerator" : "");
+        return true;
     }
 
     // Save the console screen and colour tables.
@@ -654,118 +665,80 @@ static boolean I_SunCons_Init(void)
     // Change resolution.  A failed attempt can still leave the pixel
     // clock changed, so always go through the full restore.
 
-    if (ioctl(sc.fb_fd, MDI_SET_RESOLUTION, &sc_res_game) < 0)
+    if (ioctl(sc.fb_fd, MDI_SET_RESOLUTION, res) < 0)
     {
-        printf("I_SunCons: can't set 1280x480: %s\n", strerror(errno));
+        printf("I_SunCons: can't set 1280x%d: %s\n", sc.lines,
+               strerror(errno));
         I_SunCons_Shutdown();
         sc.active = false;
         return false;
     }
 
-    // -noise [n] and -smooth need 32-bit pixels and the SX path.
+    // Smoothing needs 32-bit pixels, and SX to draw with.
 
+    SPARC_Options();
+
+    // (The calibration screen draws for itself, in 8-bit mode.)
+
+    sc.mode32 = sparcopt.fx != SPARC_FX_NONE && SPARC_SXInit()
+             && M_CheckParm("-vsynccal") <= 0
+             && SC_PixelMode(MDI_32_PIX);
+
+    if (!SC_MapScreen())
     {
-        int parm = M_CheckParmWithArgs("-noise", 1);
-
-        sc.fx_grain = M_CheckParm("-noise") > 0
-                   || getenv("DOOM_NOISE") != NULL;
-        sc.fx_smooth = M_CheckParm("-smooth") > 0
-                    || getenv("DOOM_SMOOTH") != NULL;
-        sc.fx_strength = parm > 0 ? atoi(myargv[parm + 1])
-                       : getenv("DOOM_NOISE") != NULL
-                         ? atoi(getenv("DOOM_NOISE")) : 0;
-
-        if (sc.fx_strength < 1 || sc.fx_strength > 255)
-        {
-            sc.fx_strength = 8;
-        }
-
-        // Smoothing wins if both are asked for (see i_cg14.h).
-
-        sc.fx_grain = sc.fx_grain && !sc.fx_smooth;
-
-        sc.fx = (sc.fx_grain || sc.fx_smooth)
-             && getenv("DOOM_NOSX") == NULL && SC_FxInit();
-    }
-
-    if (!sc.fx)
-    {
-        p = mmap(0, SC_GAME_W * SC_GAME_H, PROT_READ | PROT_WRITE,
-                 MAP_SHARED, sc.fb_fd, 0);
-
-        if (p == MAP_FAILED)
-        {
-            printf("I_SunCons: can't map framebuffer: %s\n",
-                   strerror(errno));
-            I_SunCons_Shutdown();
-            sc.active = false;
-            return false;
-        }
-
-        sc.fb = (byte *) p;
-        memset(sc.fb, 0, SC_GAME_W * SC_GAME_H);
-    }
-
-    sc.interlace = getenv("DOOM_INTERLACE") != NULL
-                || M_CheckParm("-interlace") > 0;
-    sc.full_redraw = true;
-    sc.comb = getenv("DOOM_COMB") != NULL || M_CheckParm("-comb") > 0;
-
-    SC_SXInit();
-
-    if (sc.fx && sc.sx_regs == NULL)
-    {
-        printf("I_SunCons: no SX; grain and smoothing need it.\n");
+        printf("I_SunCons: can't map framebuffer: %s\n", strerror(errno));
         I_SunCons_Shutdown();
         sc.active = false;
         return false;
     }
 
-    for (i = 0; i < 256; ++i)
-    {
-        sc.expand[i] = i * 0x01010101U;
-    }
+    sc.target.fd = sc.fb_fd;
+    sc.target.pic = sc.fb;
+    sc.target.xpl = sc.xp;
+    sc.target.gpl = sc.gp;
+    sc.target.pitch = SC_GAME_W;
+    sc.target.lines = SC_GAME_H;
+    sc.target.px = 0;
+    sc.target.py = 0;
+    sc.target.xs = SC_PIC_XS;
+    sc.target.ys = SC_PIC_YS;
+    sc.target.tall = sc.lines == 480;
+    sc.target.vx0 = 0;
+    sc.target.vy0 = 0;
+    sc.target.vx1 = SC_GAME_W;
+    sc.target.vy1 = SC_GAME_H;
+    sc.target.own_tables = true;
 
-    // Keyboard: raw up/down events, delivered to us and not the console.
+    SC_OpenInput();
 
-    for (i = 0; i < sizeof(sc_keymap) / sizeof(*sc_keymap); ++i)
-    {
-        sc_keytab[sc_keymap[i].code] = sc_keymap[i].key;
-    }
-
-    sc.kbd_fd = open("/dev/kbd", O_RDONLY | O_NONBLOCK);
-
-    if (sc.kbd_fd >= 0
-     && ioctl(sc.kbd_fd, KIOCGTRANS, &sc.kbd_old_trans) == 0
-     && ioctl(sc.kbd_fd, KIOCGDIRECT, &sc.kbd_old_direct) == 0)
-    {
-        v = 1;
-        ioctl(sc.kbd_fd, KIOCSDIRECT, &v);
-        v = TR_UNTRANS_EVENT;
-        ioctl(sc.kbd_fd, KIOCTRANS, &v);
-        sc.kbd_set = true;
-    }
-    else
-    {
-        printf("I_SunCons: no keyboard (/dev/kbd): %s\n", strerror(errno));
-    }
-
-    sc.ms_fd = open("/dev/mouse", O_RDONLY | O_NONBLOCK);
-
-    if (sc.ms_fd >= 0 && ioctl(sc.ms_fd, VUIDGFORMAT, &sc.ms_old_format) == 0)
-    {
-        v = VUID_FIRM_EVENT;
-        ioctl(sc.ms_fd, VUIDSFORMAT, &v);
-        sc.ms_set = true;
-    }
-
-    printf("I_SunCons: running on the console at 1280x480.\n");
+    printf("I_SunCons: running on the console at 1280x%d, %d-bit "
+           "pixels.\n", sc.lines, sc.mode32 ? 32 : 8);
 
     if (M_CheckParm("-vsynccal") > 0)
     {
         SC_VsyncCal();
         I_SunCons_Shutdown();
         exit(0);
+    }
+
+    // Colour 0 is white in the console's own table, and it can be some
+    // seconds before the game sets its palette: go black until then.
+
+    {
+        static byte zero[256];
+        struct mdi_set_clut k;
+
+        for (i = 0; i < (sc.mode32 ? 1 : 2); ++i)
+        {
+            k.lut = sc_luts[i];
+            k.index = 0;
+            k.count = 256;
+            k.alpha = zero;
+            k.red = zero;
+            k.green = zero;
+            k.blue = zero;
+            ioctl(sc.fb_fd, MDI_SET_CLUT, &k);
+        }
     }
 
     return true;
@@ -784,65 +757,15 @@ static void I_SunCons_SetPalette(SDL_Color *pal)
         b[i] = pal[i].b;
     }
 
-    if (sc.fx)
+    if (sc.cg6)
     {
-        // Alpha is the weight of the left source (the picture).
-        // Table 1: the palette.  Table 2: for smoothing, the palette
-        // again (a little brighter if there is grain too), both at
-        // half weight; for grain alone, random greys at low weight.
-
-        static byte a2[256], v2[256];
-        static boolean greys = false;
-
-        memset(a, sc.fx_smooth ? 128 : 0, 256);
-        c.lut = MDI_CLUT1;
-        c.index = 0;
-        c.count = 256;
-        c.alpha = a;
-        c.red = r;
-        c.green = g;
-        c.blue = b;
-        ioctl(sc.fb_fd, MDI_SET_CLUT, &c);
-
-        c.lut = MDI_CLUT2;
-
-        if (sc.fx_smooth)
-        {
-            if (sc.fx_grain)
-            {
-                for (i = 0; i < 256; ++i)
-                {
-                    int d = sc.fx_strength;
-
-                    r[i] = r[i] + d > 255 ? 255 : r[i] + d;
-                    g[i] = g[i] + d > 255 ? 255 : g[i] + d;
-                    b[i] = b[i] + d > 255 ? 255 : b[i] + d;
-                }
-            }
-
-            ioctl(sc.fb_fd, MDI_SET_CLUT, &c);
-        }
-        else if (!greys)
-        {
-            unsigned int seed = 99;
-
-            for (i = 0; i < 256; ++i)
-            {
-                seed = seed * 1103515245 + 12345;
-                v2[i] = (seed >> 16) & 0xff;
-                a2[i] = 255 - sc.fx_strength;
-            }
-
-            c.alpha = a2;
-            c.red = c.green = c.blue = v2;
-            ioctl(sc.fb_fd, MDI_SET_CLUT, &c);
-            greys = true;
-        }
-
+        SC_CG6Colours(r, g, b);
         return;
     }
 
-    for (i = 0; i < 2; ++i)
+    // In 32-bit mode table 2 belongs to the effects.
+
+    for (i = 0; i < (sc.mode32 ? 1 : 2); ++i)
     {
         c.lut = sc_luts[i];
         c.index = 0;
@@ -853,20 +776,30 @@ static void I_SunCons_SetPalette(SDL_Color *pal)
         c.blue = b;
         ioctl(sc.fb_fd, MDI_SET_CLUT, &c);
     }
+
+    SPARC_FxPalette(r, g, b);
 }
 
 // -vsynccal: find where the beam really is relative to the retrace
 // interrupt.  Each screen line in the test area is turned white just
 // before the moment we believe the beam reaches it and black again just
 // after, so the area only lights up when the belief is right.  The
-// assumed offset (in scan lines, the same number DOOM_VSYNC_OFFSET
-// takes) is swept and shown as a number at the bottom of the screen.
-// Optional arguments: -vsynccal <first> <last> <step>.
+// assumed offset (in scan lines, the same number sparc_vsync_offset
+// takes) is shown as a number to the right of the test area.  The left
+// and right arrow keys move it by one, down and up by ten; Enter saves
+// it as sparc_vsync_offset and Escape leaves without saving.  With
+// arguments, -vsynccal <first> <last> <step>, it sweeps by itself.
 
 #define SC_CAL_X     320        // test area: 640 pixels wide
 #define SC_CAL_TOP   20
-#define SC_CAL_LINES 380
-#define SC_CAL_HALF  6          // lit band is +-6 lines around the beam
+#define SC_CAL_LINES 360
+// The lit band is this many lines either side of the beam.  24 lines
+// are 760 microseconds: the 100Hz clock interrupt, and the threads it
+// wakes, hold the program up for between 220 and 700 each time, and
+// with a narrower band each of those shows as a black bar that drifts
+// up the screen.
+
+#define SC_CAL_HALF  24
 
 static void SC_CalDigits(int value)
 {
@@ -874,18 +807,19 @@ static void SC_CalDigits(int value)
     static const byte seg[10] =
         { 0x3f, 0x06, 0x5b, 0x4f, 0x66, 0x6d, 0x7d, 0x07, 0x7f, 0x6f };
     char text[8];
+    int top = sc.lines / 2 - 23;    // beside the test area, half way down
     int i, x, y;
 
-    for (y = 420; y < 470; ++y)
+    for (y = top - 2; y < top + 48; ++y)
     {
-        memset(sc.fb + y * SC_GAME_W, 0, SC_GAME_W);
+        memset(sc.fb + y * SC_GAME_W + 1000, 0, SC_GAME_W - 1000);
     }
 
     M_snprintf(text, sizeof(text), "%d", value);
 
     for (i = 0; text[i] != '\0'; ++i)
     {
-        int x0 = 500 + i * 60;
+        int x0 = 1020 + i * 60;
         int bits = text[i] == '-' ? 0x40 : seg[text[i] - '0'];
         static const struct { int x, y, w, h; } r[7] =
         {
@@ -902,7 +836,7 @@ static void SC_CalDigits(int value)
                 for (y = 0; y < r[s].h; ++y)
                 {
                     x = x0 + r[s].x;
-                    memset(sc.fb + (422 + r[s].y + y) * SC_GAME_W + x, 2,
+                    memset(sc.fb + (top + r[s].y + y) * SC_GAME_W + x, 2,
                            r[s].w);
                 }
             }
@@ -913,13 +847,17 @@ static void SC_CalDigits(int value)
 static void SC_VsyncCal(void)
 {
     static SDL_Color pal[256];
-    volatile struct sx_register_address *sx = sc.sx_regs;
+    volatile struct sx_register_address *sx = sparcsx.regs;
+    byte *sx_fb;
     int first = -70, last = 70, step = 2;
     int p = M_CheckParm("-vsynccal");
+    boolean sweep = false, done = false, save = false;
+    int shown = 100000;
     int off, i, y, x;
 
     if (p > 0 && p + 3 < myargc)
     {
+        sweep = true;
         first = atoi(myargv[p + 1]);
         last = atoi(myargv[p + 2]);
         step = atoi(myargv[p + 3]);
@@ -930,7 +868,10 @@ static void SC_VsyncCal(void)
         }
     }
 
-    if (sx == NULL)
+    sx_fb = SPARC_SXInit() ? SPARC_SXView(sc.fb, SC_GAME_LEN) : NULL;
+    sx = sparcsx.regs;
+
+    if (sx_fb == NULL)
     {
         printf("I_SunCons: calibration needs the SX accelerator.\n");
         return;
@@ -943,6 +884,10 @@ static void SC_VsyncCal(void)
         printf("I_SunCons: can't watch the vertical retrace.\n");
         return;
     }
+
+    // Keep the sound thread quiet meanwhile.
+
+    SDL_PauseAudio(1);
 
     pal[1].r = pal[1].g = pal[1].b = 255;
     pal[2].r = 255; pal[2].g = 200; pal[2].b = 0;
@@ -962,28 +907,37 @@ static void SC_VsyncCal(void)
         usleep(20000);
     }
 
-    for (off = first; off <= last; off += step)
+    off = sweep ? first : SPARC_Settings()->vsync_offset;
+
+    while (!done)
     {
         int refresh;
 
-        SC_CalDigits(off);
+        // (Drawing the number takes a couple of milliseconds: only
+        // when it changes.)
 
-        for (refresh = 0; refresh < 45; ++refresh)
+        if (off != shown)
+        {
+            SC_CalDigits(off);
+            shown = off;
+        }
+
+        for (refresh = 0; refresh < (sweep ? 45 : 5); ++refresh)
         {
             hrtime_t phase, period, line, base, now;
-            byte *d = sc.sx_fb + SC_CAL_TOP * SC_GAME_W + SC_CAL_X;
+            byte *d = sx_fb + SC_CAL_TOP * SC_GAME_W + SC_CAL_X;
 
             pthread_mutex_lock(&vs.lock);
             phase = vs.phase;
             period = vs.period;
             pthread_mutex_unlock(&vs.lock);
 
-            line = period / 525;
+            line = period / sc.total;
             now = gethrtime();
 
             // When the beam is next at the first line of the test area.
 
-            base = phase + (34 + SC_CAL_TOP + off - SC_CAL_HALF) * line;
+            base = phase + (sc.blank + SC_CAL_TOP + off - SC_CAL_HALF) * line;
             base += ((now - base) / period + 1) * period;
 
             for (y = 0; y < SC_CAL_LINES + 2 * SC_CAL_HALF; ++y)
@@ -998,8 +952,8 @@ static void SC_VsyncCal(void)
                 {
                     for (x = 0; x < 640; x += 128)
                     {
-                        CG14_SXMem(d + y * SC_GAME_W + x,
-                                   CG14_SX_ST(8, 31, 0));
+                        SPARC_SXMem(d + y * SC_GAME_W + x,
+                                   SPARC_SX_ST(8, 31));
                     }
                 }
 
@@ -1007,224 +961,87 @@ static void SC_VsyncCal(void)
                 {
                     for (x = 0; x < 640; x += 128)
                     {
-                        CG14_SXMem(d + (y - 2 * SC_CAL_HALF) * SC_GAME_W + x,
-                                   CG14_SX_ST(40, 31, 0));
+                        SPARC_SXMem(d + (y - 2 * SC_CAL_HALF) * SC_GAME_W + x,
+                                   SPARC_SX_ST(40, 31));
                     }
                 }
             }
         }
+
+        if (sweep)
+        {
+            off += step;
+            done = off > last;
+        }
+        else
+        {
+            // Left and right move the offset by one line, down and up
+            // by ten; Enter keeps it, Escape doesn't.
+
+            Firm_event fe[16];
+            int n;
+
+            while (sc.kbd_set && (n = read(sc.kbd_fd, fe, sizeof(fe))) > 0)
+            {
+                for (i = 0; i < n / (int) sizeof(Firm_event); ++i)
+                {
+                    if (fe[i].id >= 128 || fe[i].value == VKEY_UP)
+                    {
+                        continue;
+                    }
+
+                    switch (sc_keytab[fe[i].id])
+                    {
+                        case KEY_LEFTARROW:  off -= 1;  break;
+                        case KEY_RIGHTARROW: off += 1;  break;
+                        case KEY_DOWNARROW:  off -= 10; break;
+                        case KEY_UPARROW:    off += 10; break;
+                        case KEY_ENTER:      save = true;
+                        case KEY_ESCAPE:     done = true; break;
+                        default:             break;
+                    }
+                }
+            }
+
+            if (off < -999) off = -999;
+            if (off > 999) off = 999;
+
+            if (!sc.kbd_set)
+            {
+                done = true;
+            }
+        }
     }
 
-    while (sx->s_csr & CG14_SX_BUSY)
+    while (sx->s_csr & SPARC_SX_BUSY)
     {
     }
 
-    printf("I_SunCons: calibration sweep %d..%d done, period %lld ns.\n",
-           first, last, (long long) vs.period);
+    if (sweep)
+    {
+        printf("I_SunCons: calibration sweep %d..%d done, period %lld "
+               "ns.\n", first, last, (long long) vs.period);
+    }
+    else if (save)
+    {
+        sparccfg.vsync_offset = off;
+        M_SaveDefaults();
+        printf("I_SunCons: sparc_vsync_offset %d saved.\n", off);
+    }
+    else
+    {
+        printf("I_SunCons: calibration left at offset %d, not saved.\n",
+               off);
+    }
 }
 
-// Draw the 320x200 screen 4x wide and 2x tall, centred vertically.
-// Rows that haven't changed since the last frame are skipped.
-//
-// The cgfourteen's video memory costs about the same per store
-// whatever the width of the store, so everything is written as 64-bit
-// words: eight screen bytes (two Doom pixels) at a time.  This is
-// twice as fast as memcpy().
-
-// SX version: changed rows are copied to the uncached staging buffer,
-// then SX loads 32 pixels at a time, widens each to four bytes and
-// stores them as 32 longs to one or both screen rows.  With
-// interlacing, alternate frames write alternate screen rows; a row
-// that then stops changing gets its other half filled in next frame.
-
-static void SC_SXBlit(byte *src)
-{
-    volatile struct sx_register_address *sx = sc.sx_regs;
-    byte *prev = sc.prev;
-    byte *stage = sc.sx_stage;
-    byte *s = sc.sx_stageview;
-    byte *d = sc.sx_fb + ((SC_GAME_H - SCREENHEIGHT * 2) / 2) * SC_GAME_W;
-    int field = sc.field++ & 1;
-    int x, y;
-
-    for (y = 0; y < SCREENHEIGHT; ++y)
-    {
-        boolean changed = sc.full_redraw
-                       || memcmp(src, prev, SCREENWIDTH) != 0;
-        boolean row0 = false, row1 = false;
-
-        if (changed)
-        {
-            memcpy(prev, src, SCREENWIDTH);
-
-            if (((unsigned long) src & 7) == 0)
-            {
-                uint64_t *o = (uint64_t *) stage;
-                uint64_t *g = (uint64_t *) src;
-
-                for (x = 0; x < SCREENWIDTH / 8; ++x)
-                {
-                    o[x] = g[x];
-                }
-            }
-            else
-            {
-                memcpy(stage, src, SCREENWIDTH);
-            }
-
-            if (sc.interlace && !sc.full_redraw)
-            {
-                row0 = field == 0;
-                row1 = field == 1;
-                sc.pending[y] = 1 + !field;   // 1 + the row still stale
-            }
-            else
-            {
-                row0 = row1 = true;
-                sc.pending[y] = 0;
-            }
-        }
-        else if (sc.pending[y] != 0)
-        {
-            row0 = sc.pending[y] == 1;
-            row1 = sc.pending[y] == 2;
-            sc.pending[y] = 0;
-        }
-
-        sc.row_time[y] = 0;
-
-        if (row0 || row1)
-        {
-            if (vs.state == 1)
-            {
-                sc.row_time[y] = gethrtime();
-            }
-
-            for (x = 0; sc.comb && x < SCREENWIDTH; x += 32)
-            {
-                // The screen is twice as wide as it needs to be, so it
-                // can hold two pictures in alternate columns: this one
-                // and itself moved half a game pixel to the right.
-                // That comes to A A A A -> A p A A, p being the pixel
-                // to the left.  R9.. = this chunk, R8 = the one before.
-
-                CG14_SXMem(s + (x > 0 ? x - 1 : 0), CG14_SX_LDB(8, 0, 0));
-                CG14_SXMem(s + x, CG14_SX_LDB(9, 31, 0));
-                sx->s_iq = CG14_SX_SLLI(9, 8, 41, 15);
-                sx->s_iq = CG14_SX_SLLI(25, 8, 57, 15);
-                sx->s_iq = CG14_SX_ORV(9, 41, 41, 15);
-                sx->s_iq = CG14_SX_ORV(25, 57, 57, 15);
-                sx->s_iq = CG14_SX_SLLI(9, 24, 73, 15);
-                sx->s_iq = CG14_SX_SLLI(25, 24, 89, 15);
-                sx->s_iq = CG14_SX_ORV(41, 73, 73, 15);
-                sx->s_iq = CG14_SX_ORV(57, 89, 89, 15);
-                sx->s_iq = CG14_SX_SLLI(8, 16, 41, 15);
-                sx->s_iq = CG14_SX_SLLI(24, 16, 57, 15);
-                sx->s_iq = CG14_SX_ORV(41, 73, 73, 15);
-                sx->s_iq = CG14_SX_ORV(57, 89, 89, 15);
-
-                if (row0)
-                {
-                    CG14_SXMem(d + 4 * x, CG14_SX_ST(73, 31, 0));
-                }
-
-                if (row1)
-                {
-                    CG14_SXMem(d + 4 * x + SC_GAME_W,
-                               CG14_SX_ST(73, 31, 0));
-                }
-
-                if (sc.sx_gp != NULL)
-                {
-                    byte *gd = sc.sx_gp + (d - sc.sx_fb) + 4 * x;
-
-                    if (y == 0)
-                    {
-                        CG14_SXMem(gd, CG14_SX_ST(73, 31, 0));
-                    }
-
-                    if (y < SCREENHEIGHT - 1)
-                    {
-                        CG14_SXMem(gd + 2 * SC_GAME_W,
-                                   CG14_SX_ST(73, 31, 0));
-                    }
-                }
-            }
-
-            for (x = 0; !sc.comb && x < SCREENWIDTH; x += 32)
-            {
-                CG14_SXMem(s + x, CG14_SX_LDB(8, 31, 0));
-                sx->s_iq = CG14_SX_SLLI(8, 8, 40, 15);
-                sx->s_iq = CG14_SX_SLLI(24, 8, 56, 15);
-                sx->s_iq = CG14_SX_ORV(8, 40, 40, 15);
-                sx->s_iq = CG14_SX_ORV(24, 56, 56, 15);
-                sx->s_iq = CG14_SX_SLLI(40, 16, 72, 15);
-                sx->s_iq = CG14_SX_SLLI(56, 16, 88, 15);
-                sx->s_iq = CG14_SX_ORV(40, 72, 72, 15);
-                sx->s_iq = CG14_SX_ORV(56, 88, 88, 15);
-
-                if (row0)
-                {
-                    CG14_SXMem(d + 4 * x, CG14_SX_ST(72, 31, 0));
-                }
-
-                if (row1)
-                {
-                    CG14_SXMem(d + 4 * x + SC_GAME_W,
-                               CG14_SX_ST(72, 31, 0));
-                }
-
-                // -smooth: the second copy, in the green plane, one
-                // screen row further down (half a game pixel; a screen
-                // pixel sideways would be a quarter of one, too little
-                // to be worth a second set of registers).
-
-                if (sc.sx_gp != NULL)
-                {
-                    byte *gd = sc.sx_gp + (d - sc.sx_fb) + 4 * x;
-
-                    if (y == 0)
-                    {
-                        CG14_SXMem(gd, CG14_SX_ST(72, 31, 0));
-                    }
-
-                    if (y < SCREENHEIGHT - 1)
-                    {
-                        CG14_SXMem(gd + 2 * SC_GAME_W,
-                                   CG14_SX_ST(72, 31, 0));
-                    }
-                }
-            }
-        }
-
-        src += SCREENWIDTH;
-        prev += SCREENWIDTH;
-        stage += SCREENWIDTH;
-        s += SCREENWIDTH;
-        d += SC_GAME_W * 2;
-    }
-
-    while (sx->s_csr & CG14_SX_BUSY)
-    {
-    }
-
-    // Keep the grain alive: a few rows get new numbers each frame.
-
-    if (sc.fx && sc.fx_grain)
-    {
-        for (x = 0; x < 4; ++x)
-        {
-            sc.fx_seed = sc.fx_seed * 1103515245 + 12345;
-            SC_FxNoiseRow((sc.fx_seed >> 16) % SC_PIC_H);
-        }
-    }
-}
+// Draw a frame.
 
 static void I_SunCons_Blit(byte *src)
 {
-    byte *dest;
-    byte *prev;
-    int x, y;
+    hrtime_t t0;
+    boolean lock;
+    int field;
 
     if (!sc.signals_set)
     {
@@ -1234,73 +1051,39 @@ static void I_SunCons_Blit(byte *src)
         SC_InstallSignals();
     }
 
-    if (sc.sx_regs != NULL)
+    // Calibrated with -vsynccal in an earlier 1280x480 mode: the
+    // interrupt comes at the start of the sync pulse, so the beam
+    // reaches screen line 0 after the sync and the back porch.
+
+    // The audio thread is kept out while we race the beam: being
+    // preempted for a few ms in mid-copy is what lets it catch us.
+
+    lock = I_CG14_VsyncWait(sc.target.py, sc.lines,
+                            sc.blank, sc.total, sc.copy_ns);
+    t0 = gethrtime();
+
+    field = SPARC_NextField();
+
+    if (!SPARC_Blit(&sc.target, src, field))
     {
-        hrtime_t t0;
+        // No SX: the CPU's own stores.
 
-        // 1280x480 mode: 525 lines in all.  Calibrated with -vsynccal:
-        // the beam reaches screen line 0 34 lines after the retrace
-        // interrupt, i.e. the interrupt comes at the start of the sync
-        // pulse (2 lines of sync + 33 of back porch).
-
-        // The audio thread is kept out while we race the beam: being
-        // preempted for a few ms in mid-copy is what lets it catch us.
-
-        boolean lock;
-
-        lock = I_CG14_VsyncWait((SC_GAME_H - SCREENHEIGHT * 2) / 2,
-                                SCREENHEIGHT * 2, 34, 525, sc.copy_ns);
-
-        t0 = gethrtime();
-        SC_SXBlit(src);
-        sc.copy_ns = gethrtime() - t0;
-
-        if (lock)
-        {
-            // Hand the CPU straight to the audio thread if it has been
-            // waiting for us; otherwise it may not get to run before
-            // we take the lock again.
-
-            SDL_SS20_AudioRelease();
-            ++prof_lk_n;
-            prof_lk_hold_sum += sc.copy_ns;
-            if (sc.copy_ns > prof_lk_hold_max) prof_lk_hold_max = sc.copy_ns;
-        }
-
-        I_CG14_VsyncCheck((SC_GAME_H - SCREENHEIGHT * 2) / 2, 2, 34, 525,
-                          sc.row_time, SCREENHEIGHT);
-        sc.full_redraw = false;
-        return;
+        SPARC_BlitCPU(&sc.target, src, field);
     }
 
-    dest = sc.fb + ((SC_GAME_H - SCREENHEIGHT * 2) / 2) * SC_GAME_W;
-    prev = sc.prev;
+    sc.copy_ns = gethrtime() - t0;
 
-    for (y = 0; y < SCREENHEIGHT; ++y)
+    if (lock)
     {
-        if (sc.full_redraw || memcmp(src, prev, SCREENWIDTH) != 0)
-        {
-            uint64_t *d1 = (uint64_t *) dest;
-            uint64_t *d2 = (uint64_t *) (dest + SC_GAME_W);
+        // Hand the CPU straight to the audio thread if it has been
+        // waiting for us; otherwise it may not get to run before we
+        // take the lock again.
 
-            memcpy(prev, src, SCREENWIDTH);
-
-            for (x = 0; x < SCREENWIDTH; x += 2)
-            {
-                uint64_t v = ((uint64_t) sc.expand[src[x]] << 32)
-                           | sc.expand[src[x + 1]];
-
-                *d1++ = v;
-                *d2++ = v;
-            }
-        }
-
-        src += SCREENWIDTH;
-        prev += SCREENWIDTH;
-        dest += SC_GAME_W * 2;
+        SDL_SPARC_AudioRelease();
     }
 
-    sc.full_redraw = false;
+    I_CG14_VsyncCheck(sc.target.py, sc.target.ys, sc.blank, sc.total,
+                      sparcdraw.row_time, SCREENHEIGHT);
 }
 
 static int SC_Shifted(int c)
@@ -1436,7 +1219,5 @@ static void I_SunCons_PollInput(boolean want_mouse, boolean no_vert)
         }
     }
 }
-
-#endif /* __sun && __sparc */
 
 #endif /* #ifndef I_SUNCONS_H */

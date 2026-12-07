@@ -5,7 +5,7 @@
      int i;
  
 +#if SDL_BYTEORDER == SDL_BIG_ENDIAN
-+    /* SS20 Doom port: integer version.  The float one below converts
++    /* SPARC Doom port: integer version.  The float one below converts
 +       every sample to floating point and back, and re-reads the
 +       (volatile) gains each time round; on a 75MHz SuperSPARC that
 +       cost about a tenth of the whole machine. */

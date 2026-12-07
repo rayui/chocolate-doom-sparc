@@ -1,5 +1,5 @@
 diff --git a/src/audio/SDL_audio.c b/src/audio/SDL_audio.c
-index 3bc41a7..d3a3956 100644
+index 3bc41a7..427ca89 100644
 --- a/src/audio/SDL_audio.c
 +++ b/src/audio/SDL_audio.c
 @@ -24,6 +24,7 @@
@@ -15,11 +15,11 @@ index 3bc41a7..d3a3956 100644
  
  /* The general mixing thread function */
 +/*
-+ * SS20 Doom port: a way for the main thread to keep the audio thread
++ * SPARC Doom port: a way for the main thread to keep the audio thread
 + * from starting a mixing pass during a short time-critical section,
-+ * without starving it.  SDL_SS20_AudioHold() waits for any pass in
++ * without starving it.  SDL_SPARC_AudioHold() waits for any pass in
 + * progress to finish and then holds the next one off;
-+ * SDL_SS20_AudioRelease() lets it go and, if a pass was held off,
++ * SDL_SPARC_AudioRelease() lets it go and, if a pass was held off,
 + * waits for that pass to complete before returning, so the audio
 + * thread is guaranteed its turn.
 + */
@@ -63,7 +63,7 @@ index 3bc41a7..d3a3956 100644
 +	}
 +}
 +
-+void SDL_SS20_AudioHold(void)
++void SDL_SPARC_AudioHold(void)
 +{
 +	SDL_AudioDevice *audio = current_audio;
 +
@@ -83,7 +83,7 @@ index 3bc41a7..d3a3956 100644
 +	}
 +}
 +
-+void SDL_SS20_AudioRelease(void)
++void SDL_SPARC_AudioRelease(void)
 +{
 +	int waiting;
 +
@@ -135,27 +135,17 @@ index 3bc41a7..d3a3956 100644
  		if ( stream == audio->fake_stream ) {
  			SDL_Delay((audio->spec.samples*1000)/audio->spec.freq);
 diff --git a/src/audio/sun/SDL_sunaudio.c b/src/audio/sun/SDL_sunaudio.c
-index 25f02de..e790bc0 100644
+index 25f02de..9e6714b 100644
 --- a/src/audio/sun/SDL_sunaudio.c
 +++ b/src/audio/sun/SDL_sunaudio.c
-@@ -143,12 +143,27 @@ void DSP_WaitAudio(_THIS)
+@@ -143,12 +143,17 @@ void DSP_WaitAudio(_THIS)
  	audio_info_t info;
  	Sint32 left;
  
-+	/* SS20 Doom port: keep more than one fragment queued in the
-+	   device (default 2, SDL_SUNAUDIO_QUEUE overrides) so that the
-+	   audio thread being held up for a few ms doesn't underrun. */
-+	static int queue = 0;
-+	Sint32 keep;
-+
-+	if ( queue == 0 ) {
-+		const char *env = SDL_getenv("SDL_SUNAUDIO_QUEUE");
-+		queue = env ? SDL_atoi(env) : 2;
-+		if ( queue < 1 ) {
-+			queue = 1;
-+		}
-+	}
-+	keep = fragsize * queue;
++	/* SPARC Doom port: keep two fragments queued in the device, not
++	   one, so that the audio thread being held up for a few ms
++	   doesn't underrun. */
++	Sint32 keep = fragsize * 2;
 +
  	ioctl(audio_fd, AUDIO_GETBUFINFO, &info);
  	left = (written - info.play.samples);

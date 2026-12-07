@@ -634,7 +634,6 @@ static void CG14_MapPlanes(void)
 static boolean I_CG14_Frame(byte *src, SDL_Surface *screen,
                             screen_mode_t *mode)
 {
-    extern int i_scale_field;
     static hrtime_t copy_ns;
     sparc_target_t t;
     hrtime_t t0;
@@ -717,13 +716,11 @@ static boolean I_CG14_Frame(byte *src, SDL_Surface *screen,
 
             SPARC_Invalidate();
             I_InitScale(src, dest + y_offset * pitch + x_offset, pitch);
-            i_scale_field = field;
             if (!SPARC_DrawTall(mode, src, dest + y_offset * pitch + x_offset,
                                pitch))
             {
                 mode->DrawScreen(0, 0, SCREENWIDTH, SCREENHEIGHT);
             }
-            i_scale_field = -1;
         }
     }
 

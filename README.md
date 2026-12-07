@@ -205,7 +205,11 @@ pixel is 4 screen pixels across there), which is why it costs more
 than in a window, and why the fast kind exists.
 
 Through SDL instead of the direct path (`sparc_direct 0`), a 640x400
-window manages 25.
+window manages 25.  That figure, and the "through SDL" column for
+the cgsix above, were taken with a quicker 2x scaler patched into
+Chocolate Doom's `i_scale.c`.  The patch has since been dropped to
+keep the changes to Chocolate Doom small; without a display the
+same demo then took about 12% longer at 640x400.
 
 ## How the speed was got
 

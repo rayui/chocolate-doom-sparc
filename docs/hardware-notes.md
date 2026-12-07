@@ -155,14 +155,18 @@ That is the kernel's `fsflush`, as near as can be told without root:
   at what is running at each clock tick, 10 ms apart; `fsflush` starts
   on a tick and is finished 6 ms later, before the next one looks.
 
-The hold-up grows with memory and shrinks as `autoup` grows.  The
-cure would be `set autoup=240` in `/etc/system` (an eighth of the
-work each second, at the price of changed file data waiting up to
-four minutes to be written); that has not been tried.
+The hold-up grows with memory and shrinks as `autoup` grows.  With
+`set autoup=240` in `/etc/system` (an eighth of the work each second,
+at the price of changed file data waiting up to four minutes to be
+written) the once-a-second hold-up went, and so did the blip on the
+calibration screen.  What was left in 20 seconds of spinning: a dozen
+hold-ups of 2 to 3 ms, two of 6 to 7, one of 18 charged to `fsflush`
+and one of 30 charged to the SNMP agent `mibiisa`.  The calibrated
+offset also moved, from about -7 to -17, steady from -15 to -18; why
+is not known.
 
 The 100 Hz clock interrupt, with whatever threads it wakes, takes
-another 220 to 790 microseconds every 10 ms.  One refresh a second is
-therefore beyond saving, which fits the 1% or so of frames that still
-tear with tear avoidance on; and the retrace tracking has to
+another 220 to 790 microseconds every 10 ms.  With `autoup` at 30 one
+refresh a second is therefore beyond saving; and the retrace tracking has to
 disbelieve the late wake-ups that follow, or one long hold-up leaves
 it milliseconds out.

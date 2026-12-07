@@ -385,7 +385,8 @@ monitor's beam is, and it works that out from the board's vertical
 retrace interrupt.  How far the interrupt is from the top of the
 picture is set by `sparc_vsync_offset`, in scan lines.  The default
 is 0; on the machine the port was made on, calibration in the 400-line
-console mode gave about -7.  To find it for yours, on a cgfourteen:
+console mode gave -17, steady from about -15 to -18.  To find it for
+yours, on a cgfourteen:
 
 1. Leave X, so that the console is free, and run
 
@@ -403,11 +404,16 @@ console mode gave about -7.  To find it for yours, on a cgfourteen:
 4. Enter saves the number as `sparc_vsync_offset` in
    `sparc.cfg` and leaves; Escape leaves without saving.
 
-Then play with `-vsync`.  About one frame in a hundred will still
-tear: Solaris holds the program up for 6 ms once a second (see
-`docs/hardware-notes.md`, "Being kept from running"), which is also
-the blip the calibration screen shows every second.  If you see more
-tearing than that, raise `sparc_vsync_slack`, the allowance in microseconds for the copy being
+Then play with `-vsync`.  If the calibration screen blips once a
+second, that is Solaris holding the program up for 6 ms while it
+looks through memory for file data to write out, and one frame a
+second will tear in play too.  `set autoup=240` in `/etc/system` and
+a reboot cured it here, at a price: see `docs/hardware-notes.md`,
+"Being kept from running".  Anything else that takes the CPU for
+milliseconds at a time shows the same way; a shell script polling a
+card reader every two seconds made the screen flash at every offset.
+The odd frame still tears.  If you see more than that, raise
+`sparc_vsync_slack`, the allowance in microseconds for the copy being
 held up, from 300 to 500 or so; a larger allowance holds more frames
 back, so it costs a little speed.
 

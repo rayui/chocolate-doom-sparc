@@ -132,13 +132,37 @@ An X look-up entry is four 2-bit fields:
 ## Being kept from running
 
 Timing each line of a test pattern against the beam shows when the
-program wasn't running.  On an otherwise idle Solaris 9 machine with
-320 MB it is held up for 6 to 7 ms once a second, and for 30 to 70 ms
-every 30 seconds.  That is the rhythm of the kernel's `fsflush` (a
-thirtieth of memory looked over each second, everything every
-`autoup` = 30 seconds), though that was not confirmed.  The 100 Hz clock interrupt, with whatever threads it wakes, takes
-another 220 to 790 microseconds every 10 ms.  One refresh a
-second is therefore beyond saving, which fits the 1% or so of frames
-that still tear with tear avoidance on; and the retrace tracking has
-to disbelieve the late wake-ups that follow, or one long hold-up
-leaves it milliseconds out.
+program wasn't running: on the calibration screen it is a blip once a
+second.  On an otherwise idle Solaris 9 machine with 320 MB the
+program is held up for 6 to 7 ms once a second, and for 30 to 70 ms
+every 30 seconds.
+
+That is the kernel's `fsflush`, as near as can be told without root:
+
+* `sysdef` gives its settings: it runs every second (`FSFLUSHR` 1) and
+  gets round all of memory every 30 (`NAUTOUP` 30).  So each second it
+  looks over a thirtieth of memory, 2700 pages here, which at 6 ms is
+  about 2 microseconds a page; and every 30 seconds it also writes
+  out what has changed in the file system.
+* A program that spins on `gethrtime()` loses the CPU within a
+  millisecond of the same point in every second, the clock tick that
+  starts a new second.  Nothing else on the machine keeps time like
+  that.
+* When a hold-up lasted more than 20 ms, `fsflush` was the process
+  whose CPU time had gone up.
+* `ps` shows `fsflush` with only 16 seconds of CPU time after 12 hours,
+  which looks like an alibi and isn't.  CPU time is counted by looking
+  at what is running at each clock tick, 10 ms apart; `fsflush` starts
+  on a tick and is finished 6 ms later, before the next one looks.
+
+The hold-up grows with memory and shrinks as `autoup` grows.  The
+cure would be `set autoup=240` in `/etc/system` (an eighth of the
+work each second, at the price of changed file data waiting up to
+four minutes to be written); that has not been tried.
+
+The 100 Hz clock interrupt, with whatever threads it wakes, takes
+another 220 to 790 microseconds every 10 ms.  One refresh a second is
+therefore beyond saving, which fits the 1% or so of frames that still
+tear with tear avoidance on; and the retrace tracking has to
+disbelieve the late wake-ups that follow, or one long hold-up leaves
+it milliseconds out.

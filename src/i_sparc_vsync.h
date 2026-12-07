@@ -26,8 +26,7 @@
 //
 // sparc_vsync_offset (in scan lines, may be negative) shifts where we
 // think the beam is, in case the retrace interrupt isn't where
-// assumed; the count of torn frames printed on exit says how well it
-// is set, and on the console -vsynccal finds it.  sparc_vsync_slack (in
+// assumed; on the console -vsynccal finds it.  sparc_vsync_slack (in
 // microseconds) is the allowance for the copy being held up.
 //
 
@@ -44,7 +43,6 @@ static struct
     hrtime_t period;        // refresh period, ns
     int offset_lines;
     hrtime_t slack;         // allowance for the copy being held up
-    int frames, torn;
 } vs;
 
 // A retrace seen more than this late or early is not believed, until
@@ -171,7 +169,6 @@ static void I_CG14_VsyncStart(void)
     }
 
     vs.slack = set->vsync_slack * 1000LL;
-    vs.frames = vs.torn = 0;
 
     vs.fd = open("/dev/fb", O_RDWR);
 
@@ -206,72 +203,9 @@ static void I_CG14_VsyncStop(void)
         close(vs.fd);
         printf("I_CG14: refresh period measured as %lld ns over %d "
                "retraces.\n", (long long) vs.period, vs.samples);
-        printf("I_CG14: %d of %d frames torn.\n", vs.torn, vs.frames);
     }
 
     vs.state = 0;
-}
-
-// Work out afterwards whether a frame was torn.  row_time[i] is when
-// picture row i was written (0 if it was left alone); row i starts at
-// screen line top + i * lines_per_row.  A frame is torn if the beam
-// passed some of its rows before they were written and others after.
-
-static void I_CG14_VsyncCheck(int top, int lines_per_row, int blank_lines,
-                              int total_lines, hrtime_t *row_time,
-                              int nrows)
-{
-    hrtime_t phase, period, line, n, first = 0;
-    boolean have = false, torn = false;
-    int i;
-
-    if (vs.state != 1)
-    {
-        return;
-    }
-
-    pthread_mutex_lock(&vs.lock);
-    phase = vs.phase;
-    period = vs.period;
-    i = vs.samples;
-    pthread_mutex_unlock(&vs.lock);
-
-    if (i < 40 || period <= 0)
-    {
-        return;
-    }
-
-    line = period / total_lines;
-
-    for (i = 0; i < nrows; ++i)
-    {
-        hrtime_t d;
-
-        if (row_time[i] == 0)
-        {
-            continue;
-        }
-
-        d = row_time[i] - phase
-          - (blank_lines + top + i * lines_per_row + vs.offset_lines) * line;
-        n = d >= 0 ? d / period : -((-d + period - 1) / period);
-
-        if (!have)
-        {
-            first = n;
-            have = true;
-        }
-        else if (n != first)
-        {
-            torn = true;
-        }
-    }
-
-    if (have)
-    {
-        ++vs.frames;
-        vs.torn += torn;
-    }
 }
 
 // How long to hold a frame back so that copying it doesn't tear, or 0

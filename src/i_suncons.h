@@ -1081,9 +1081,6 @@ static void I_SunCons_Blit(byte *src)
 
         SDL_SPARC_AudioRelease();
     }
-
-    I_CG14_VsyncCheck(sc.target.py, sc.target.ys, sc.blank, sc.total,
-                      sparcdraw.row_time, SCREENHEIGHT);
 }
 
 static int SC_Shifted(int c)

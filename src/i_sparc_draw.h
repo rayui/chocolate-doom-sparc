@@ -674,7 +674,6 @@ static struct
     int last_fx;
     byte prev[SCREENWIDTH * SCREENHEIGHT];
     byte pending[SCREENHEIGHT];     // 1 + the field that is still stale
-    hrtime_t row_time[SCREENHEIGHT];    // when each row went out (vsync)
 } sparcdraw;
 
 // The screen no longer shows what we last drew.
@@ -825,8 +824,6 @@ static boolean SPARC_Blit(const sparc_target_t *t, const byte *src, int field)
         boolean changed;
         int parity = -1;        // which screen rows to write; -1 = all
 
-        sparcdraw.row_time[y] = 0;
-
         // Skip source rows that are entirely off the screen.
 
         if (t->py + row + rh <= t->vy0 || t->py + row >= t->vy1)
@@ -946,11 +943,6 @@ static boolean SPARC_Blit(const sparc_target_t *t, const byte *src, int field)
                     *o++ = *g++;
                 }
             }
-        }
-
-        if (vs.state == 1)
-        {
-            sparcdraw.row_time[y] = gethrtime();
         }
 
         for (c = 0; c < longs; c += 32)
@@ -1357,8 +1349,6 @@ static boolean SPARC_BlitCPU(const sparc_target_t *t, const byte *src,
         int parity = -1;
         int first = -1;         // the screen row the CPU has stored
 
-        sparcdraw.row_time[y] = 0;
-
         if (full || memcmp(src, prev, SCREENWIDTH) != 0)
         {
             memcpy(prev, src, SCREENWIDTH);
@@ -1384,11 +1374,6 @@ static boolean SPARC_BlitCPU(const sparc_target_t *t, const byte *src,
         }
 
         SPARC_ExpandRow(src, line, t->xs, 0, false);
-
-        if (vs.state == 1)
-        {
-            sparcdraw.row_time[y] = gethrtime();
-        }
 
         for (k = 0; k < rh; ++k)
         {

@@ -377,9 +377,9 @@ and is very slow.
 Tear avoidance (`-vsync`, or `sparc_vsync 1`) has to know where the
 monitor's beam is, and it works that out from the board's vertical
 retrace interrupt.  How far the interrupt is from the top of the
-picture is set by `sparc_vsync_offset`, in scan lines.  The default,
-0, was right for the machine the port was made on.  To check or find
-it for yours, on a cgfourteen:
+picture is set by `sparc_vsync_offset`, in scan lines.  The default
+is 0; on the machine the port was made on, calibration in the 400-line
+console mode gave about -7.  To find it for yours, on a cgfourteen:
 
 1. Leave X, so that the console is free, and run
 
@@ -397,11 +397,11 @@ it for yours, on a cgfourteen:
 4. Enter saves the number as `sparc_vsync_offset` in
    `chocolate-doom.cfg` and leaves; Escape leaves without saving.
 
-Then play with `-vsync`.  On exit the game prints how many frames
-tore, for example `I_CG14: 39 of 3658 frames torn`.  About one in a
-hundred can't be helped (Solaris holds the program up for a few
-milliseconds once a second).  If there are many more, raise
-`sparc_vsync_slack`, the allowance in microseconds for the copy being
+Then play with `-vsync`.  About one frame in a hundred will still
+tear: Solaris holds the program up for 6 ms once a second (see
+`docs/hardware-notes.md`, "Being kept from running"), which is also
+the blip the calibration screen shows every second.  If you see more
+tearing than that, raise `sparc_vsync_slack`, the allowance in microseconds for the copy being
 held up, from 300 to 500 or so; a larger allowance holds more frames
 back, so it costs a little speed.
 
@@ -463,7 +463,7 @@ The game is cross-compiled on Linux.
       i_suncons.h       console: video mode, keyboard, mouse
       i_sparc_sound.h    the lean sound effect mixer
     test/       the drawing code run against a model of the hardware
-    tools/      small programs for poking at the cgfourteen
+    tools/      fixconsole, which puts a console right after a kill
     docs/       what was learned about the hardware
 
 The changes to Chocolate Doom's own files are kept small: `i_video.c`

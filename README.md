@@ -13,8 +13,9 @@ cgsix).
 
 The code on `main` runs on the machine, under X (in a window and full
 screen) and on the console, in every picture mode below.  Tear
-avoidance has been run on the console in its present form, but under
-X only in the emulated test.  The first commit
+avoidance has been calibrated and judged by eye on the console; under
+X it has been run and timed, but nobody has yet watched it for
+tearing, and it uses the offset found on the console.  The first commit
 in the history is the port before the drawing code was reorganised,
 should anything need comparing with it.
 
@@ -31,9 +32,9 @@ Doom does.
 **Over Chocolate Doom 2.2.1**, built for the same machine with nothing
 changed:
 
-* It is about twice as fast with the same sound and music: 33 frames
-  a second against 19 in a 640x400 window, 23 against fewer than 9 at
-  1280x800 (the tables are under [Speed](#speed)).
+* It is faster with the same sound and music, and more so the larger
+  the picture: 37 frames a second against 22 in a 640x400 window, 26
+  against 8 at 1280x800 (the tables are under [Speed](#speed)).
 * It runs without X, full screen on the console.
 * The picture can be smoothed by the display board itself, or shown
   as a green, amber or white terminal.
@@ -47,10 +48,12 @@ changed:
 own, v1.8):
 
 * It has music.  The 1994 ports have sound effects only.
-* With music off, so that the two are doing the same work, it is level
-  with `sundgadoom` in small windows and faster in large ones: 33
-  against 27 at 960x600, 25 against 20 at 1280x800.  `sunxdoom`, which
-  draws through X, manages 24 at 640x400 against 38.
+* With the music playing it is level with `sundgadoom` in small
+  windows (47 against 48 at 320x200, 37 against 36 at 640x400) and
+  faster in large ones: 33 against 27 at 960x600, 26 against 21 at
+  1280x800.  With music off, so that the two are doing the same work,
+  it is ahead at every size.  `sunxdoom`, which draws through X,
+  managed 24 at 640x400.
 * It runs with the X server at 8 or 24 bits; `sundgadoom` needs 8.
 * It is Chocolate Doom underneath, so it plays what that plays (Doom
   II, Final Doom, Freedoom) and behaves as the DOS game did.  Only
@@ -129,22 +132,27 @@ window under X.
 
 | Window | Chocolate Doom 2.2.1 as first built | This port | This port, no music | `sundgadoom` (1994) |
 |---|---|---|---|---|
-| 320x200 | 33 | 43 | 49 | 46 |
-| 640x400 | 19 | 33 | 38 | 34 |
-| 960x600 | 13 | 29 | 33 | 27 |
-| 1280x800 | under 9 | 23 | 25 | 20 |
+| 320x200 | 35 | 47 | 51 | 48 |
+| 640x400 | 22 | 37 | 41 | 36 |
+| 960x600 | 13 | 33 | 36 | 27 |
+| 1280x800 | 8 | 26 | 28 | 21 |
 
 * *Chocolate Doom 2.2.1 as first built* is the first build that ran
   on the machine, before any of the work here, with sound and music.
-  Its 1280x800 run had not finished after 200 seconds.
 * *This port* is with sound effects and music; the next column is
   with `-nomusic`.
 * `sundgadoom` is id Software's own port for Sun's DGA, v1.8.  It has
-  sound effects but no music, so the column to compare it with is "no
-  music".  Its figures were measured on 4 December 2026 with the X
-  server at 8 bits, which it needs; the others with X at 24 bits.  The
-  same archive's `sunxdoom`, which draws through X, managed 24 at
-  640x400.
+  sound effects but no music, so the column that does the same work
+  is "no music".  It needs the X server at 8 bits; its figures and
+  this port's were taken in one session at 8 bits, and Chocolate
+  Doom's at 24 bits, where this port came out the same to within a
+  frame.  640x400 was run twice for each and agreed to a tenth of a
+  frame; `sundgadoom` at 320x200 is from two later runs, the first
+  having been disturbed (39).  The same archive's `sunxdoom`, which
+  draws through X, managed 24 at 640x400 on 4 December 2026, on a
+  busier machine.
+* The machine was quiet for all of these: see the note under
+  "Picture modes".
 
 Freedoom: Phase 2 (`freedoom2.wad`, a free stand-in for Doom II) also
 runs: its `demo1` plays at 26 in a 640x400 window with music.
@@ -171,29 +179,30 @@ on the screen in about a quarter of that.
 
 With sound and music, X at 24 bits, from `-timedemo demo3`.  The same
 run repeated comes out a frame or two either way (plain on the
-console gave 43 and 44).  The X and console figures were taken in
-separate sessions, and the console ones on a quieter machine: with
-`autoup` at 240 (see "Setting up tear avoidance") and without a
-card-reader polling script that was running for the X ones.  Before
-that the console figures were about a tenth lower.
+console gave 43 and 44, in a window 40 twice).  The machine was
+quiet: `autoup` at 240 (see "Setting up tear avoidance") and no
+card-reader polling script, which between them had been costing a
+tenth or more.
 
 | Where | Picture | Frames per second |
 |---|---|---|
-| X, 640x400 window | plain | 34 |
-| X, 640x400 window | smoothing | 26 |
-| X, 640x400 window | terminal | 33 |
-| X, 640x480 window (4:3) | plain | 33 |
-| X, 640x480 window (4:3) | smoothing | 26 |
-| X, full screen | plain | 25 |
-| X, full screen | plain, interlace | 30 |
-| X, full screen | smoothing | 18 |
-| X, full screen | fast smoothing | 21 |
-| X, full screen | smoothing, interlace | 20 |
-| X, full screen 4:3 | plain | 23 |
-| X, full screen 4:3 | plain, interlace | 29 |
-| X, full screen 4:3 | smoothing | 16 |
-| X, full screen 4:3 | fast smoothing | 20 |
-| X, full screen 4:3 | terminal | 26 |
+| X, 640x400 window | plain | 40 |
+| X, 640x400 window | smoothing | 31 |
+| X, 640x400 window | terminal | 39 |
+| X, 640x400 window | plain, tear avoidance | 37 |
+| X, 640x480 window (4:3) | plain | 39 |
+| X, 640x480 window (4:3) | smoothing | 31 |
+| X, full screen | plain | 30 |
+| X, full screen | plain, interlace | 37 |
+| X, full screen | smoothing | 22 |
+| X, full screen | fast smoothing | 26 |
+| X, full screen | smoothing, interlace | 24 |
+| X, full screen | plain, tear avoidance | 26 |
+| X, full screen 4:3 | plain | 28 |
+| X, full screen 4:3 | plain, interlace | 35 |
+| X, full screen 4:3 | smoothing | 20 |
+| X, full screen 4:3 | fast smoothing | 24 |
+| X, full screen 4:3 | terminal | 35 |
 | Console, 400 lines | plain | 43 |
 | Console, 400 lines | plain, interlace | 45 |
 | Console, 400 lines | smoothing | 30 |
@@ -255,8 +264,8 @@ of 8 bytes, so under X the window is moved sideways by up to 7 pixels
 onto such a boundary.  That alone made the copy about a third faster.
 
 **Interlace.**  Writing alternate screen rows on alternate frames
-halves the stores, which matters most full screen: 30 frames a second
-against 25.
+halves the stores, which matters most full screen: 37 frames a second
+against 30.
 
 **Smoothing for the price of a copy.**  Smoothing is not computed.
 The cgfourteen has a blender in its output stage: a fourth byte in

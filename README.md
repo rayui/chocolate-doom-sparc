@@ -91,9 +91,9 @@ How it looks:
   and 4x under X) the upper screen rows are blended with the row above
   and the lower ones sideways, the right half of each pixel with the
   pixel to its right.  It costs the time to store the picture twice
-  (27 against 39 frames a second on the console, same demo).  Fast
+  (30 against 43 frames a second on the console, same demo).  Fast
   smoothing (`-vsmooth`) leaves out the sideways blend and stores half
-  as much of the second copy: 30 frames a second.
+  as much of the second copy: 34 frames a second.
 * **Interlace.**  Alternate frames write alternate rows, which is
   quicker when the picture is large.
 * **Terminal mode.**  The picture as a green, amber or white screen
@@ -171,8 +171,11 @@ on the screen in about a quarter of that.
 
 With sound and music, X at 24 bits, from `-timedemo demo3`.  The same
 run repeated comes out a frame or two either way (plain on the
-console gave 38, 40 and 41), and the X and console figures were taken
-in separate sessions.
+console gave 43 and 44).  The X and console figures were taken in
+separate sessions, and the console ones on a quieter machine: with
+`autoup` at 240 (see "Setting up tear avoidance") and without a
+card-reader polling script that was running for the X ones.  Before
+that the console figures were about a tenth lower.
 
 | Where | Picture | Frames per second |
 |---|---|---|
@@ -191,14 +194,14 @@ in separate sessions.
 | X, full screen 4:3 | smoothing | 16 |
 | X, full screen 4:3 | fast smoothing | 20 |
 | X, full screen 4:3 | terminal | 26 |
-| Console, 400 lines | plain | 39 |
-| Console, 400 lines | plain, interlace | 39 |
-| Console, 400 lines | smoothing | 27 |
-| Console, 400 lines | fast smoothing | 30 |
-| Console, 400 lines | terminal | 39 |
-| Console, 400 lines | plain, tear avoidance | 32 |
-| Console, 480 lines | plain | 37 |
-| Console, 480 lines | smoothing | 25 |
+| Console, 400 lines | plain | 43 |
+| Console, 400 lines | plain, interlace | 45 |
+| Console, 400 lines | smoothing | 30 |
+| Console, 400 lines | fast smoothing | 34 |
+| Console, 400 lines | terminal | 43 |
+| Console, 400 lines | plain, tear avoidance | 37 |
+| Console, 480 lines | plain | 43 |
+| Console, 480 lines | smoothing | 28 |
 
 Full screen, smoothing is the kind that blends both ways (a game
 pixel is 4 screen pixels across there), which is why it costs more

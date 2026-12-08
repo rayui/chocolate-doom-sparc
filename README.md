@@ -13,9 +13,8 @@ cgsix).
 
 The code on `main` runs on the machine, under X (in a window and full
 screen) and on the console, in every picture mode below.  Tear
-avoidance has been calibrated and judged by eye on the console; under
-X it has been run and timed, but nobody has yet watched it for
-tearing, and it uses the offset found on the console.  The first commit
+avoidance has been calibrated on the console and judged by eye there
+and under X, where it uses the offset found on the console.  The first commit
 in the history is the port before the drawing code was reorganised,
 should anything need comparing with it.
 
